@@ -1,0 +1,151 @@
+Subject: Pass world-space cloud height to Java-format shader packs
+Based on the cloudHeight behavior fixed in Horizon #5693:
+https://github.com/horizon-rust/horizon/pull/5693
+Horizon contributors, MIT license (see bundled Horizon LICENSE).
+
+diff --git a/crates/horizon-client-render/src/clouds.rs b/crates/horizon-client-render/src/clouds.rs
+index bc06c4b..b309269 100644
+--- a/crates/horizon-client-render/src/clouds.rs
++++ b/crates/horizon-client-render/src/clouds.rs
+@@ -1,4 +1,8 @@
+ //! Cloud visibility and flat/fancy cell geometry (`CloudRenderer`).
++
++/// Default Overworld cloud height in world coordinates.
++pub const CLOUD_HEIGHT: f64 = 192.33;
++
+ /// `LevelRenderer`: skip OFF clouds and colors with no packed alpha.
+ pub fn visible(mode: &str, alpha: f32) -> bool {
+     mode != "false" && (alpha.clamp(0.0, 1.0) * 255.0) as u8 > 0
+@@ -110,7 +114,7 @@ impl Input<'_> {
+         z -= (z / th).floor() * th;
+         let cell_x = (x / 12.0).floor() as i64;
+         let cell_z = (z / 12.0).floor() as i64;
+-        let bottom = (192.33 - self.camera.y) as f32;
++        let bottom = (CLOUD_HEIGHT - self.camera.y) as f32;
+         let key = MeshKey {
+             cell_x,
+             cell_z,
+diff --git a/crates/horizon-client-render/src/environment.rs b/crates/horizon-client-render/src/environment.rs
+index d6f9ab6..448f781 100644
+--- a/crates/horizon-client-render/src/environment.rs
++++ b/crates/horizon-client-render/src/environment.rs
+@@ -134,6 +134,8 @@ pub struct Sky {
+     pub star_brightness: f32,
+     pub sunrise_color: [f32; 4],
+     pub cloud_color: [f32; 4],
++    /// Dimension cloud height in world coordinates (visual/cloud_height).
++    pub cloud_height: f32,
+     /// `gameplay/sky_light_level`, the server-side sky darkening.
+     pub sky_light_level: f32,
+     /// Environmental fog (`visual/fog_start_distance` / `fog_end_distance`).
+@@ -296,6 +298,9 @@ impl Environment {
+                     .copied()
+                     .unwrap_or([0.0; 4]),
+             ),
++            cloud_height: self.base
++                .get("minecraft:visual/cloud_height")
++                .map_or(crate::clouds::CLOUD_HEIGHT as f32, |v| v[0]),
+             sky_light_level: scalar("minecraft:gameplay/sky_light_level") / 15.0,
+             fog_start: self
+                 .base
+diff --git a/crates/horizon-client-render/src/gfx/pack_uniforms.rs b/crates/horizon-client-render/src/gfx/pack_uniforms.rs
+index ab4ac6d..9d17e7a 100644
+--- a/crates/horizon-client-render/src/gfx/pack_uniforms.rs
++++ b/crates/horizon-client-render/src/gfx/pack_uniforms.rs
+@@ -35,10 +35,18 @@ pub struct PackInputs {
+     /// `heldItemId`, `heldItemId2` (item.properties, 5.3) and `heldBlockLightValue(2)`.
+     pub held_items: [i32; 2],
+     pub held_light: [i32; 2],
++    /// Height of the dimension cloud layer; NaN when the dimension has none.
++    pub cloud_height: f32,
+     /// The values native mods hand their packs (`frame.mods`, `native_shader_params`).
+     pub mod_params: [[f32; 4]; 8],
+ }
+
++/// Iris-style absent-cloud marker. This is independent of the vanilla clouds
++/// visibility option: a shader pack may use a separate volumetric layer.
++pub fn cloud_height(cloud_alpha: f32, height: f32) -> f32 {
++    if cloud_alpha > 0.0 { height } else { f32::NAN }
++}
++
+ /// One uniform's value: up to 16 floats or 3 integers.
+ #[derive(Clone, Copy, Debug)]
+ pub enum Value {
+@@ -173,6 +181,7 @@ pub const NAMES: &[&str] = &[
+     "playerLookVector",
+     "playerBodyVector",
+     "firstPersonCamera",
++    "cloudHeight",
+ ];
+
+ /// Values carried from frame to frame.
+@@ -439,6 +448,7 @@ impl FrameUniforms {
+                 "heldItemId2" => Value::i(&[inputs.held_items[1]]),
+                 "heldBlockLightValue" => Value::i(&[inputs.held_light[0]]),
+                 "heldBlockLightValue2" => Value::i(&[inputs.held_light[1]]),
++                "cloudHeight" => Value::f(&[inputs.cloud_height]),
+                 // renderStage is NONE outside gbuffers draws.
+                 _ => Value::i(&[0]),
+             }
+@@ -520,6 +530,19 @@ pub fn index(name: &str) -> Option<usize> {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn cloud_height_is_world_space_and_absent_in_cloudless_dimensions() {
++        assert!(index("cloudHeight").is_some());
++        assert_eq!(components("cloudHeight"), 1);
++        assert_eq!(cloud_height(1.0, 192.33), 192.33);
++        assert_eq!(cloud_height(0.5, 128.0), 128.0);
++        let absent = cloud_height(0.0, 192.33);
++        assert!(absent.is_nan());
++        let mut out = [0; 4];
++        Value::f(&[absent]).write("float", &mut out, 0);
++        assert!(f32::from_ne_bytes(out).is_nan());
++    }
++
+     #[test]
+     fn values_follow_the_declared_type() {
+         let mut out = vec![0u8; 64];
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 2ef9c0c..7e2f98c 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -15092,7 +15092,7 @@ impl Game<'_> {
+         let pack_inputs = if title {
+             Default::default()
+         } else {
+-            self.shader_pack_inputs(camera, alpha as f32)
++            self.shader_pack_inputs(camera, alpha as f32, &sky)
+         };
+         // Map textures and font glyphs changed while building this frame's
+         // geometry (game/maps.rs, world text) upload with this batch; draining
+diff --git a/crates/horizon-client/src/game/shader_packs.rs b/crates/horizon-client/src/game/shader_packs.rs
+index e027473..5a336cf 100644
+--- a/crates/horizon-client/src/game/shader_packs.rs
++++ b/crates/horizon-client/src/game/shader_packs.rs
+@@ -116,7 +116,12 @@ pub(super) struct PackIds {
+ impl Game<'_> {
+     /// Loads the pack for the current dimension when it changed, and returns this frame's
+     /// inputs to the pack's uniforms.
+-    pub(super) fn shader_pack_inputs(&mut self, camera: glam::DVec3, partial: f32) -> PackInputs {
++    pub(super) fn shader_pack_inputs(
++        &mut self,
++        camera: glam::DVec3,
++        partial: f32,
++        sky: &horizon_client::environment::Sky,
++    ) -> PackInputs {
+         // A `shaders/` pack lights the faces itself unless `oldLighting=true`: sections mesh
+         // without the game's face shading (the pack loaded or dropped below shows next frame).
+         let pack_lighting = self.pack_ids.as_ref().is_some_and(|ids| !ids.old_lighting);
+@@ -285,6 +290,10 @@ impl Game<'_> {
+             rainfall: info.map_or(0.0, |b| b.downfall),
+             held_items,
+             held_light,
++            cloud_height: horizon_client::gfx::pack_uniforms::cloud_height(
++                sky.cloud_color[3],
++                sky.cloud_height,
++            ),
+             mod_params: self.native_shader_params_now(partial),
+         }
+     }

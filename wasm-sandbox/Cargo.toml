@@ -1,0 +1,9 @@
+[package]
+name = "lecm-wasm-sandbox"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.86"
+publish = false
+
+[dependencies]
+wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }

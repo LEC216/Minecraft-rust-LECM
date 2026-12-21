@@ -1,0 +1,39 @@
+LECM iOS preview: rebuild and relink (unsigned)
+=================================
+This preview exercises the Horizon launcher, custom touch art, and an isolated
+Wasm test page and Horizon .hmod import. Bare test modules use a credential-free
+standalone interpreter; game mods use the pinned Horizon capability interface.
+The package does not contain Minecraft game files or generated game resources.
+Identical app bundle identifier: dev.lecm.launcher.
+
+Engine: pinned Jotspot/horizon-ios snapshot (MIT) based on Horizon.
+Resource preparer: pinned NativeCraftLauncherRust/NCLR snapshot (LGPL-3.0).
+See build-inputs.txt for exact commits and tool versions, LICENSE-*.txt for
+license texts and dependencies/manifest.json for resolved dependency notices.
+The build contains LECM adaptations for iOS startup and the resource bridge.
+Nothing in this package restricts modifying the library or reverse engineering
+the combined work to debug such modifications.
+
+The matched rebuild ZIP includes LECM source, both modified source trees in
+their original relative layout, the Wasm sandbox source, Cargo.lock, application objects and recorded
+link flags (including the required main-thread stack size). Rebuild the archive on macOS with Xcode from this folder:
+
+  rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios
+  export RUSTUP_TOOLCHAIN=1.100.1
+  export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+  export IPHONEOS_DEPLOYMENT_TARGET=16.0 CARGO_PROFILE_RELEASE_LTO=off
+  cargo rustc --manifest-path horizon/Cargo.toml --locked --release \
+    --target-dir target --target aarch64-apple-ios -p horizon-client \
+    --example lecm_horizon_startup_entry --no-default-features --features audio,mods \
+    -- --print native-static-libs
+
+Rebuild with source changes as desired, then relink with the original unsigned
+menu IPA, which is distributed alongside the rebuild ZIP:
+
+  bash relink-engine-preview.sh original.ipa \
+    target/aarch64-apple-ios/release/examples/liblecm_horizon_startup_entry.a modified.ipa
+
+If Rust library system dependencies change, update horizon-native-static-libs
+to match the replacement archive. The relinked package is unsigned; sign it
+using your authorized installation method. The Xcode instructions above are
+for modifying the code, not for normal on-phone resource preparation or use.

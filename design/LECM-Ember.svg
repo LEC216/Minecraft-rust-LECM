@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<title>LECM Ember</title>
+<desc>An ember-orange voxel with a carved L on a warm charcoal background.</desc>
+<defs>
+  <radialGradient id="bg" cx=".51" cy=".50" r=".69">
+    <stop stop-color="#362118"/>
+    <stop offset=".62" stop-color="#211713"/>
+    <stop offset="1" stop-color="#130f0d"/>
+  </radialGradient>
+  <linearGradient id="top" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+    <stop stop-color="#ffd79a"/><stop offset=".55" stop-color="#ffad63"/><stop offset="1" stop-color="#f28649"/>
+  </linearGradient>
+  <linearGradient id="left" x1="0" y1="0" x2=".87" y2="1" gradientUnits="objectBoundingBox">
+    <stop stop-color="#fb9a56"/><stop offset="1" stop-color="#dc6434"/>
+  </linearGradient>
+  <linearGradient id="right" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+    <stop stop-color="#d06038"/><stop offset="1" stop-color="#8d3926"/>
+  </linearGradient>
+  <linearGradient id="cut" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox">
+    <stop stop-color="#502719"/><stop offset="1" stop-color="#301a15"/>
+  </linearGradient>
+</defs>
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<path d="M255 611 512 459 769 611V653L512 809 255 653Z" fill="#170f0e" opacity=".80"/>
+<path d="M256 370 512 216 768 370 512 524Z" fill="url(#top)"/>
+<path d="M256 370 512 524V781L256 627Z" fill="url(#left)"/>
+<path d="M512 524 768 370V627L512 781Z" fill="url(#right)"/>
+<path d="M256 370 512 216 768 370M256 370 512 524 768 370M512 524V781" fill="none" stroke="#ffd3a0" stroke-opacity=".52" stroke-width="5" stroke-linejoin="round"/>
+<path d="M314 465 368 497V603L461 658V717L314 629Z" fill="url(#cut)"/>
+<path d="M314 465 368 497V603L461 658" fill="none" stroke="#693b28" stroke-width="5" stroke-linejoin="round"/>
+<path d="M527 727 768 583V627L527 772Z" fill="#3a1e18" opacity=".22"/>
+<path d="M562 536 744 427V446L562 555Z" fill="#ffbb79" opacity=".18"/>
+<path d="M762 243 794 224 826 243 794 262Z" fill="#ffbb7a"/>
+<path d="M762 243 794 262V291L762 272Z" fill="#ee8550"/>
+<path d="M794 262 826 243V272L794 291Z" fill="#b45236"/>
+</svg>
