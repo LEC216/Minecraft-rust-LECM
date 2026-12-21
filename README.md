@@ -20,7 +20,7 @@ LECM 是基于 [Horizon](https://github.com/horizon-rust/horizon) Rust 引擎的
 
 在「文件 → 我的 iPhone → LECM」放入你信任的文件。启动游戏时，启动器会导入 `Mods` 里的兼容 `.hmod` 并首次启用；`Shaderpacks` 里的 `.hshader` 或 `.zip` 同步后，在游戏的「Horizon 设置 → 光影包」手动选择。不调用文件选择器。存档和已导入内容在应用私有目录中。
 
-不支持 Fabric、Forge 等 Java 模组；光影兼容性尚未验证完整。已有 iPhone 用户反馈开启光影后地平线出现黑带。裸 `.wasm` 仅用于[沙盒自检](docs/wasm-sandbox.md)，不会加载到游戏。更多见[设备端资源准备](docs/on-device-resources.md)。
+不支持 Fabric、Forge 等 Java 模组；光影兼容性尚未验证完整。已有 iPhone 用户反馈开启光影后地平线出现黑带(已修复)。裸 `.wasm` 仅用于[沙盒自检](docs/wasm-sandbox.md)，不会加载到游戏。更多见[设备端资源准备](docs/on-device-resources.md)。
 
 ## 从源码构建
 
