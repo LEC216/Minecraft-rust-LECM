@@ -1,7 +1,8 @@
 diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-client-render/src/graphics_ui.rs
+index 1fd3cb1..4f51ba1 100644
 --- a/crates/horizon-client-render/src/graphics_ui.rs
 +++ b/crates/horizon-client-render/src/graphics_ui.rs
-@@ -15,6 +15,7 @@
+@@ -15,6 +15,7 @@ use crate::{
  pub enum Level {
      Simple,
      Advanced,
@@ -9,7 +10,7 @@ diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-cl
      /// HDR output's own settings, opened from Advanced while HDR is on.
      Hdr,
  }
-@@ -134,6 +135,7 @@
+@@ -134,6 +135,7 @@ pub fn rows(level: Level) -> Vec<Row> {
      );
      let mut rows = match level {
          Level::Simple => vec![preset, render, lod, far, fov, fps, vsync, gui],
@@ -17,19 +18,21 @@ diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-cl
          Level::Hdr => vec![
              Row::Header("HDR"),
              h(
-@@ -391,11 +393,52 @@
+@@ -391,11 +393,51 @@ const LOD_STEPS: [u32; 18] = [
      crate::lod::MAX_CHUNKS,
  ];
-
+ 
++const VIDEO_TABS: [&str; 5] = ["常用", "画质", "光影", "性能", "高级"];
++
 +fn unified_rows(preset: Row) -> Vec<Row> {
-+    let mut groups: [Vec<Row>; 4] = std::array::from_fn(|_| Vec::new());
++    let mut groups: [Vec<Row>; 5] = std::array::from_fn(|_| Vec::new());
 +    groups[0].push(preset);
 +    for row in rows(Level::Advanced) {
 +        let Row::Setting(setting) = &row else { continue; };
 +        let group = match setting.item {
 +            Item::Vanilla(Opt::RenderDistance | Opt::Fov | Opt::MaxFps | Opt::Vsync
-+                | Opt::GuiScale | Opt::Gamma)
-+            | Item::Horizon(H::ResolutionScale) => 0,
++                | Opt::GuiScale | Opt::Gamma | Opt::SimulationDistance)
++            | Item::Horizon(H::ResolutionScale | H::BatteryMode) => 0,
 +            Item::Vanilla(Opt::Clouds | Opt::CloudRange)
 +            | Item::Horizon(H::Sky | H::Fog | H::Weather | H::ShadowCache) => 2,
 +            Item::Vanilla(Opt::EntityDistance | Opt::SmoothLighting | Opt::Mipmaps
@@ -37,23 +40,20 @@ diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-cl
 +                | Opt::ImprovedTransparency)
 +            | Item::Horizon(H::AnimatedTextures | H::DitherCutoutMips | H::Antialiasing
 +                | H::Upscaling) => 1,
-+            Item::Horizon(H::GraphicsApi) => continue,
-+            _ => 3,
++            Item::Horizon(H::LodDistance | H::FarDetail | H::CaveCulling | H::EntityCulling
++                | H::ChunkUpdates | H::Workers | H::UploadBudget) => 3,
++            Item::Horizon(H::GraphicsApi) | Item::Vanilla(Opt::Fullscreen) => continue,
++            _ => 4,
 +        };
 +        groups[group].push(row);
 +    }
 +    groups[1].extend([
-+        v(Opt::Preset, Cost::None, "只应用 Minecraft 原版画质选项，不改 Horizon 的分辨率等选项。"),
++        // The common preset already sets graphics across both sources.
 +        v(Opt::TextureFiltering, Cost::None, "调整纹理过滤方式。"),
 +        v(Opt::MaxAnisotropy, Cost::None, "调整斜角观看纹理时的清晰度。"),
 +    ]);
-+    groups[3].extend([
-+        v(Opt::MenuBlur, Cost::None, "调整游戏菜单背景的模糊程度。"),
-+        v(Opt::ExclusiveMode, Cost::None, "选择独占全屏的显示模式。"),
-+        v(Opt::ExclusiveFullscreen, Cost::None, "切换独占全屏。"),
-+        v(Opt::GraphicsBackend, Cost::None, "显示游戏图形后端。"),
-+    ]);
-+    ["常用", "画质", "光影与天空", "高级"]
++    groups[4].push(v(Opt::MenuBlur, Cost::None, "调整游戏菜单背景的模糊程度。"));
++    VIDEO_TABS
 +        .into_iter()
 +        .zip(groups)
 +        .flat_map(|(title, group)| std::iter::once(Row::Header(title)).chain(group))
@@ -71,7 +71,7 @@ diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-cl
      if !settings.horizon.taa {
          rows.retain(|row| !matches!(row, Row::Setting(s) if s.item == Item::Horizon(H::Upscaling)));
      }
-@@ -789,7 +832,7 @@
+@@ -789,7 +831,7 @@ impl Item {
              return;
          }
          match self {
@@ -80,15 +80,118 @@ diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-cl
              Item::Horizon(h) => h.set_slider(s, v),
          }
          self.touched(s);
-@@ -881,6 +924,7 @@
+@@ -881,6 +923,8 @@ pub enum Action {
      OpenAdvanced,
      OpenSimple,
      OpenHdr,
 +    OpenShaderPacks,
++    VideoTab(usize),
      /// Wait for a key or mouse button to bind to this name.
      BindKey(&'static str),
      /// Start HDR calibration.
-@@ -974,6 +1018,7 @@
+@@ -906,6 +950,8 @@ struct Widget {
+ pub struct GraphicsUi {
+     /// The list's scroll amount and its held scrollbar (`AbstractScrollArea`).
+     scroll: ui::Scroll,
++    video_tab: usize,
++    video_offsets: [f32; VIDEO_TABS.len()],
+     dragging: Option<Item>,
+     pub focus: Option<Target>,
+     pub can_change_value: bool,
+@@ -927,15 +973,49 @@ impl GraphicsUi {
+     fn bounds(h: f32) -> (f32, f32) {
+         (STYLE.band, h - STYLE.band)
+     }
+-    fn content_height(level: Level, s: &Settings) -> f32 {
+-        extra_rows(level, s).iter().fold(4.0, |height, row| {
+-            height
+-                + match row {
+-                    Row::Header(_) => STYLE.header_height,
+-                    Row::Setting(_) => STYLE.row_height,
+-                }
++    fn list_bounds(level: Level, h: f32) -> (f32, f32) {
++        let (top, bottom) = Self::bounds(h);
++        (top + if level == Level::Unified { 24.0 } else { 0.0 }, bottom)
++    }
++
++    fn visible_rows(&self, level: Level, s: &Settings) -> Vec<Row> {
++        let rows = extra_rows(level, s);
++        if level != Level::Unified {
++            return rows;
++        }
++        let mut tab = None;
++        rows.into_iter().filter(|row| {
++            if let Row::Header(name) = row {
++                tab = VIDEO_TABS.iter().position(|title| title == name);
++                false
++            } else {
++                tab == Some(self.video_tab)
++            }
++        }).collect()
++    }
++
++    fn content_height(&self, level: Level, s: &Settings) -> f32 {
++        self.visible_rows(level, s).iter().fold(4.0, |height, row| {
++            height + match row {
++                Row::Header(_) => STYLE.header_height,
++                Row::Setting(_) => STYLE.row_height,
++            }
+         })
+     }
++
++    fn button_actions(&mut self, action: Action) -> Vec<Action> {
++        if let Action::VideoTab(tab) = action {
++            self.video_offsets[self.video_tab] = self.scroll.amount;
++            self.video_tab = tab;
++            self.scroll = ui::Scroll::default();
++            self.scroll.amount = self.video_offsets[tab];
++            self.dragging = None;
++            vec![Action::ButtonClick]
++        } else {
++            vec![Action::ButtonClick, action]
++        }
++    }
++
+     /// Widgets and the list's content height, using a bounded offset.
+     fn layout(
+         &mut self,
+@@ -944,14 +1024,14 @@ impl GraphicsUi {
+         w: f32,
+         h: f32,
+     ) -> (Vec<Widget>, Vec<(f32, &'static str)>, f32) {
+-        let content = Self::content_height(level, s);
+-        self.clamp_scroll(h, content);
+-        let (top, _) = Self::bounds(h);
++        let content = self.content_height(level, s);
++        self.clamp_scroll(level, h, content);
++        let (top, _) = Self::list_bounds(level, h);
+         let x = STYLE.row_x(w);
+         let mut y = top + 4.0 - self.scroll.amount;
+         let mut widgets = Vec::new();
+         let mut headers = Vec::new();
+-        for row in extra_rows(level, s) {
++        for row in self.visible_rows(level, s) {
+             match row {
+                 Row::Header(name) => {
+                     headers.push((y, name));
+@@ -970,10 +1050,24 @@ impl GraphicsUi {
+             }
+         }
+         let cx = (w / 2.0).floor();
++        if level == Level::Unified {
++            let width = ((w - 24.0) / VIDEO_TABS.len() as f32).min(78.0);
++            let left = cx - width * VIDEO_TABS.len() as f32 / 2.0;
++            for tab in 0..VIDEO_TABS.len() {
++                widgets.push(Widget {
++                    x: left + width * tab as f32,
++                    y: top - 22.0,
++                    w: width - 4.0,
++                    target: Target::Button(Action::VideoTab(tab)),
++                    list: false,
++                });
++            }
++        }
+         let by = h - 27.0;
          let other = match level {
              Level::Simple => Action::OpenAdvanced,
              Level::Advanced => Action::OpenSimple,
@@ -96,25 +199,44 @@ diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-cl
              // One Done, back to Advanced.
              Level::Hdr => {
                  widgets.push(Widget {
-@@ -1048,6 +1093,9 @@
-                         continue;
-                     }
-                     let mut label = item.label(s);
-+                    if level == Level::Unified && item == Item::Vanilla(Opt::Preset) {
-+                        label = Text::literal("原版画质预设：").append(Text::literal(lang::get(&format!("options.graphics.{}", s.graphics_preset))));
-+                    }
-                     if item == Item::Horizon(H::HdrKey) && self.binding.is_some() {
-                         // KeyBindsScreen: "> key <" while it waits.
-                         label = Text::literal("Shortcut: > ")
-@@ -1094,6 +1142,7 @@
+@@ -1002,8 +1096,8 @@ impl GraphicsUi {
+         });
+         (widgets, headers, content)
+     }
+-    fn clamp_scroll(&mut self, h: f32, content: f32) {
+-        let (top, bottom) = Self::bounds(h);
++    fn clamp_scroll(&mut self, level: Level, h: f32, content: f32) {
++        let (top, bottom) = Self::list_bounds(level, h);
+         self.scroll.clamp(top, bottom, content);
+     }
+     pub fn draw(
+@@ -1017,7 +1111,7 @@ impl GraphicsUi {
+     ) {
+         let (w, h) = (batch.width, batch.height);
+         let (widgets, headers, content) = self.layout(level, s, w, h);
+-        let (top, bottom) = Self::bounds(h);
++        let (top, bottom) = Self::list_bounds(level, h);
+         STYLE.background(batch, atlas, top, bottom, in_world);
+         let shown = |y: f32, height: f32| y >= top && y + height <= bottom;
+         let x = STYLE.row_x(w);
+@@ -1094,13 +1188,15 @@ impl GraphicsUi {
                      let label = match action {
                          Action::OpenAdvanced => "Advanced...",
                          Action::OpenSimple => "Simple...",
 +                        Action::OpenShaderPacks => "光影包…",
++                        Action::VideoTab(tab) => VIDEO_TABS[tab],
                          _ => "Done",
                      };
                      STYLE.button(
-@@ -1120,6 +1169,7 @@
+                         batch,
+                         atlas,
+                         (wd.x, wd.y, wd.w),
+-                        &Text::literal(lang::get(label)),
++                        &Text::literal(lang::get(label)).with_color(if action == Action::VideoTab(self.video_tab) { crate::text::YELLOW } else { 0xffffffff }),
+                         hover,
+                         true,
+                     );
+@@ -1120,6 +1216,7 @@ impl GraphicsUi {
          let title = match level {
              Level::Simple => "Graphics",
              Level::Advanced => "Graphics: Advanced",
@@ -122,10 +244,121 @@ diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-cl
              Level::Hdr => "Graphics: HDR",
          };
          STYLE.title(batch, atlas, &Text::literal(lang::get(title)));
-@@ -1674,6 +1724,22 @@
+@@ -1139,7 +1236,7 @@ impl GraphicsUi {
+         right: bool,
+     ) -> Vec<Action> {
+         let (widgets, _, content) = self.layout(level, s, w, h);
+-        let (top, bottom) = Self::bounds(h);
++        let (top, bottom) = Self::list_bounds(level, h);
+         if drag {
+             // AbstractScrollArea.mouseDragged: the held scrollbar follows the pointer.
+             if self.scroll.held() {
+@@ -1177,7 +1274,7 @@ impl GraphicsUi {
+             return match wd.target {
+                 Target::Button(action) => {
+                     self.can_change_value = false;
+-                    vec![Action::ButtonClick, action]
++                    self.button_actions(action)
+                 }
+                 // A disabled control does nothing: no sound, no preset change.
+                 Target::Item(item) if item.blocked(s).is_some() => Vec::new(),
+@@ -1221,8 +1318,8 @@ impl GraphicsUi {
+         self.dragging.take().is_some()
      }
-
-     #[test]
+     pub fn scroll(&mut self, level: Level, s: &Settings, h: f32, amount: f32) {
+-        let content = Self::content_height(level, s);
+-        let (top, bottom) = Self::bounds(h);
++        let content = self.content_height(level, s);
++        let (top, bottom) = Self::list_bounds(level, h);
+         self.scroll.clamp(top, bottom, content);
+         self.scroll.wheel(amount, 18.0, top, bottom, content);
+     }
+@@ -1258,7 +1355,7 @@ impl GraphicsUi {
+             }
+         }
+         let (widgets, _, _) = self.layout(level, s, w, h);
+-        let (top, bottom) = Self::bounds(h);
++        let (top, bottom) = Self::list_bounds(level, h);
+         let hovered = widgets.iter().find(|wd| {
+             ui::hovered(cursor, wd.x, wd.y, wd.w, 20.0)
+                 && (!wd.list
+@@ -1296,7 +1393,7 @@ impl GraphicsUi {
+     ) -> (Vec<Action>, bool) {
+         use winit::keyboard::KeyCode as K;
+         let (widgets, _, content) = self.layout(level, s, w, h);
+-        let (top, bottom) = Self::bounds(h);
++        let (top, bottom) = Self::list_bounds(level, h);
+         let focusables: Vec<(Target, [f32; 4], bool)> = widgets
+             .iter()
+             .filter_map(|wd| match wd.target {
+@@ -1343,7 +1440,7 @@ impl GraphicsUi {
+                 } else if wy + wh > bottom - 4.0 {
+                     self.scroll.amount += wy + wh - (bottom - 4.0);
+                 }
+-                self.clamp_scroll(h, content);
++                self.clamp_scroll(level, h, content);
+             }
+             return (Vec::new(), true);
+         }
+@@ -1382,7 +1479,7 @@ impl GraphicsUi {
+                         } else if wy + wh > bottom - 4.0 {
+                             self.scroll.amount += wy + wh - (bottom - 4.0);
+                         }
+-                        self.clamp_scroll(h, content);
++                        self.clamp_scroll(level, h, content);
+                     }
+                     return (Vec::new(), true);
+                 }
+@@ -1413,7 +1510,7 @@ impl GraphicsUi {
+                         } else if wy + wh > bottom - 4.0 {
+                             self.scroll.amount += wy + wh - (bottom - 4.0);
+                         }
+-                        self.clamp_scroll(h, content);
++                        self.clamp_scroll(level, h, content);
+                     }
+                     return (Vec::new(), true);
+                 }
+@@ -1428,7 +1525,7 @@ impl GraphicsUi {
+                     } else if wy + wh > bottom - 4.0 {
+                         self.scroll.amount += wy + wh - (bottom - 4.0);
+                     }
+-                    self.clamp_scroll(h, content);
++                    self.clamp_scroll(level, h, content);
+                 }
+                 return (Vec::new(), true);
+             }
+@@ -1452,7 +1549,7 @@ impl GraphicsUi {
+                     }
+                 }
+                 Target::Button(action) => {
+-                    return (vec![Action::ButtonClick, action], true);
++                    return (self.button_actions(action), true);
+                 }
+             }
+         }
+@@ -1594,7 +1691,7 @@ mod tests {
+             let mut ui = GraphicsUi::default();
+             let h = 2.0 * STYLE.band + 10.0;
+             let (top, bottom) = GraphicsUi::bounds(h);
+-            let max = GraphicsUi::content_height(level, &s) - (bottom - top);
++            let max = GraphicsUi::default().content_height(level, &s) - (bottom - top);
+             assert!(max > 4.5);
+             for _ in 0..3 {
+                 ui.scroll(level, &s, h, 1000.0);
+@@ -1640,7 +1737,7 @@ mod tests {
+         assert!(moved < start, "dragging down scrolls the list down");
+         // Past the bottom of the list: the last row.
+         press(&mut ui, &mut s, bottom + 50.0, true);
+-        let content = GraphicsUi::content_height(Level::Advanced, &s);
++        let content = GraphicsUi::default().content_height(Level::Advanced, &s);
+         assert_eq!(first_row(&mut ui), start - (content - (bottom - top)));
+         // Above the list: the first row again.
+         press(&mut ui, &mut s, top - 50.0, true);
+@@ -1673,6 +1770,24 @@ mod tests {
+         }
+     }
+ 
++    #[test]
 +    fn unified_video_lists_each_setting_once() {
 +        let mut seen = Vec::new();
 +        for row in rows(Level::Unified) {
@@ -134,21 +367,23 @@ diff --git a/crates/horizon-client-render/src/graphics_ui.rs b/crates/horizon-cl
 +                seen.push(setting.item);
 +            }
 +        }
-+        for opt in [Opt::RenderDistance, Opt::MaxFps, Opt::Vsync, Opt::MenuBlur, Opt::TextureFiltering] {
++        for opt in [Opt::RenderDistance, Opt::SimulationDistance, Opt::MaxFps, Opt::Vsync, Opt::MenuBlur, Opt::TextureFiltering] {
 +            assert!(seen.contains(&Item::Vanilla(opt)));
 +        }
 +        assert!(seen.contains(&Item::Horizon(H::ResolutionScale)));
++        assert!(seen.contains(&Item::Horizon(H::BatteryMode)));
++        assert!(!seen.contains(&Item::Vanilla(Opt::Preset)));
 +        assert!(seen.contains(&Item::Horizon(H::HdrSettings)));
 +    }
 +
-+    #[test]
+     #[test]
      fn classic_submenus_only_add_horizon_settings_without_empty_groups() {
          for level in [Level::Simple, Level::Advanced] {
-             let rows = extra_rows(level, &Settings::default());
 diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-client-render/src/options_ui.rs
+index ff1a813..8ce3483 100644
 --- a/crates/horizon-client-render/src/options_ui.rs
 +++ b/crates/horizon-client-render/src/options_ui.rs
-@@ -2347,10 +2347,7 @@
+@@ -2347,10 +2347,7 @@ impl OptionsUi {
          if page == Page::Packs {
              self.pack_screen = None;
          }
@@ -160,7 +395,7 @@ diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-cli
              self.graphics.reset();
          }
          if page == Page::SplitProfiles {
-@@ -2360,6 +2357,7 @@
+@@ -2360,6 +2357,7 @@ impl OptionsUi {
      /// The graphics screen level of `page`, if it is one.
      fn graphics_level(page: Page) -> Option<crate::graphics_ui::Level> {
          match page {
@@ -168,7 +403,25 @@ diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-cli
              Page::Graphics => Some(crate::graphics_ui::Level::Simple),
              Page::GraphicsAdvanced => Some(crate::graphics_ui::Level::Advanced),
              Page::GraphicsHdr => Some(crate::graphics_ui::Level::Hdr),
-@@ -2543,18 +2541,22 @@
+@@ -2517,6 +2515,17 @@ impl OptionsUi {
+                     }
+                 };
+                 let mut rows = Vec::new();
++                if cfg!(target_os = "ios") {
++                    rows.push(Row::Buttons(
++                        self.extra_button(s, crate::extras::Item::DiscordPresence),
++                        Some(self.extra_button(s, crate::extras::Item::NoAi)),
++                    ));
++                    if !s.extras.no_ai {
++                        rows.push(Row::Buttons(button(
++                            0.0, 0.0, 150.0, tr("horizon.pages.open.agent"), Act::Push(Page::Agent),
++                        ), None));
++                    }
++                }
+                 let mut section = Vec::new();
+                 let flush = |rows: &mut Vec<Row>, section: &mut Vec<crate::extras::Item>| {
+                     rows.extend(
+@@ -2543,18 +2552,22 @@ impl OptionsUi {
                  // buttons; each opens a page built from vanilla's widgets.
                  let open =
                      |key: &str, page: Page| button(0.0, 0.0, 150.0, tr(key), Act::Push(page));
@@ -203,7 +456,7 @@ diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-cli
                      Row::Buttons(
                          open("horizon.pages.open.extras", Page::Extras),
                          Some(open("horizon.pages.open.mods", Page::Mods)),
-@@ -2568,14 +2570,11 @@
+@@ -2568,14 +2581,11 @@ impl OptionsUi {
                              open("horizon.pages.open.agent", Page::Agent)
                          }),
                      ),
@@ -223,7 +476,20 @@ diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-cli
              }
              Page::Agent => {
                  let mut rows = vec![Row::Buttons(
-@@ -3677,6 +3676,8 @@
+@@ -2976,7 +2986,11 @@ impl OptionsUi {
+                     // Vanilla's Telemetry Data and Credits slots: Horizon's
+                     // settings and its mods, as a mod adds its button here.
+                     // Credits & Attribution (WinScreen's credits) follows them.
+-                    ("horizon.pages.open.horizon_settings", Some(Page::Horizon)),
++                    if cfg!(target_os = "ios") {
++                        ("horizon.pages.open.extras", Some(Page::Extras))
++                    } else {
++                        ("horizon.pages.open.horizon_settings", Some(Page::Horizon))
++                    },
+                     ("horizon.pages.open.mods", Some(Page::Mods)),
+                     ("options.credits_and_attribution", Some(Page::Credits)),
+                 ];
+@@ -3677,6 +3691,8 @@ impl OptionsUi {
              return;
          }
          if let Some(level) = Self::graphics_level(self.page()) {
@@ -232,27 +498,30 @@ diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-cli
              self.graphics.binding = self.selected_key;
              self.graphics
                  .draw(level, s, batch, atlas, cursor, self.in_world);
-@@ -4028,6 +4029,7 @@
+@@ -4028,6 +4044,8 @@ impl OptionsUi {
                      Action::SliderDrag => events.push(Event::SliderDrag),
                      Action::OpenAdvanced => self.push(Page::GraphicsAdvanced),
                      Action::OpenHdr => self.push(Page::GraphicsHdr),
 +                    Action::OpenShaderPacks => self.push(Page::ShaderPacks),
++                    Action::VideoTab(_) => {},
                      Action::BindKey(name) => self.selected_key = Some(name),
                      Action::Calibrate => {
                          self.calibration = Some(crate::hdr_calibration::Calibration::new(s));
-@@ -4483,6 +4485,7 @@
+@@ -4483,6 +4501,8 @@ impl OptionsUi {
                      Action::SliderDrag => events.push(Event::SliderDrag),
                      Action::OpenAdvanced => self.push(Page::GraphicsAdvanced),
                      Action::OpenHdr => self.push(Page::GraphicsHdr),
 +                    Action::OpenShaderPacks => self.push(Page::ShaderPacks),
++                    Action::VideoTab(_) => {},
                      Action::OpenSimple => {
                          if self.stack.len() >= 2
                              && self.stack[self.stack.len() - 2] == Page::Graphics
-@@ -4934,6 +4937,7 @@
+@@ -4934,6 +4954,8 @@ impl OptionsUi {
                      Action::SliderDrag => events.push(Event::SliderDrag),
                      Action::OpenAdvanced => self.push(Page::GraphicsAdvanced),
                      Action::OpenHdr => self.push(Page::GraphicsHdr),
 +                    Action::OpenShaderPacks => self.push(Page::ShaderPacks),
++                    Action::VideoTab(_) => {},
                      Action::OpenSimple => {
                          if self.stack.len() >= 2
                              && self.stack[self.stack.len() - 2] == Page::Graphics

@@ -18,13 +18,13 @@ final class HorizonGraphicsSettingsTests: XCTestCase {
             let original = try Data(contentsOf: options)
             let before = try store.load()
             XCTAssertEqual(before[.maxFps], "120")
-            XCTAssertEqual(before.worldFrameCap, 60)
+            XCTAssertEqual(before.worldFrameCap, 120)
 
             try store.set(.batteryMode, to: "false")
             let reopened = HorizonGraphicsSettingsStore(gameDirectory: game)
             let after = try reopened.load()
             XCTAssertEqual(after.worldFrameCap, 120)
-            XCTAssertEqual(after[.resolutionScale], "75")
+            XCTAssertEqual(after[.resolutionScale], "100")
             XCTAssertEqual(try Data(contentsOf: options), original)
 
             try reopened.set(.batteryMode, to: "true")
@@ -51,25 +51,24 @@ final class HorizonGraphicsSettingsTests: XCTestCase {
             let options = game.appendingPathComponent("options.txt")
             let graphics = game.appendingPathComponent("horizon-graphics.txt")
             let before = try store.load()
-            XCTAssertEqual(before[.renderDistance], "6")
-            XCTAssertEqual(before[.simulationDistance], "6")
+            XCTAssertEqual(before[.renderDistance], "12")
+            XCTAssertEqual(before[.simulationDistance], "8")
             XCTAssertEqual(before[.maxFps], "60")
-            XCTAssertEqual(before[.renderClouds], "false")
-            XCTAssertEqual(before[.resolutionScale], "75")
-            XCTAssertEqual(before[.batteryMode], "true")
+            XCTAssertEqual(before[.renderClouds], "fast")
+            XCTAssertEqual(before[.resolutionScale], "100")
+            XCTAssertEqual(before[.batteryMode], "false")
             XCTAssertFalse(FileManager.default.fileExists(atPath: game.path))
 
             try store.set(.renderDistance, to: "10")
-            XCTAssertEqual(try String(contentsOf: options, encoding: .utf8),
-                           "version:5023\nrenderDistance:10\nsimulationDistance:6\nmaxFps:60\nrenderClouds:\"false\"\n")
+            XCTAssertTrue(try String(contentsOf: options, encoding: .utf8).contains("renderDistance:10\n"))
             XCTAssertFalse(FileManager.default.fileExists(atPath: graphics.path))
 
             try store.set(.resolutionScale, to: "85")
-            XCTAssertEqual(try String(contentsOf: graphics, encoding: .utf8), "resolutionScale:85\nbatteryMode:true\n")
+            XCTAssertTrue(try String(contentsOf: graphics, encoding: .utf8).contains("resolutionScale:85\n"))
             let after = try store.load()
             XCTAssertEqual(after[.renderDistance], "10")
             XCTAssertEqual(after[.resolutionScale], "85")
-            XCTAssertEqual(after[.batteryMode], "true")
+            XCTAssertEqual(after[.batteryMode], "false")
         }
     }
 
@@ -108,8 +107,7 @@ final class HorizonGraphicsSettingsTests: XCTestCase {
             XCTAssertEqual(settings[.renderDistance], "16")
             XCTAssertEqual(settings[.simulationDistance], "8")
             XCTAssertEqual(settings[.maxFps], "120")
-            XCTAssertEqual(try String(contentsOf: game.appendingPathComponent("options.txt"), encoding: .utf8),
-                           "version:5023\nrenderDistance:16\nsimulationDistance:8\nmaxFps:120\nrenderClouds:\"false\"\n")
+            XCTAssertEqual(settings[.renderClouds], "fast")
             XCTAssertFalse(FileManager.default.fileExists(atPath: game.appendingPathComponent("horizon-graphics.txt").path))
         }
     }

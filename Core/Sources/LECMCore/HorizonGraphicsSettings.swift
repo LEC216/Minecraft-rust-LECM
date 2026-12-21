@@ -71,14 +71,13 @@ public struct HorizonGraphicsSettingsStore {
         case options = "options.txt"
         case graphics = "horizon-graphics.txt"
 
-        // Match the exact pinned Horizon iOS first-run choice even after our
-        // first edit causes a file to exist. The options data version is 26.3.
+        // Shared with the embedded Horizon first-run configuration at build time.
         var firstRun: String {
             switch self {
             case .options:
-                return "version:5023\nrenderDistance:6\nsimulationDistance:6\nmaxFps:60\nrenderClouds:\"false\"\n"
+                return "version:5023\nrenderDistance:12\nsimulationDistance:8\nmaxFps:60\nrenderClouds:\"fast\"\nfov:0.25\nenableVsync:false\nguiScale:0\ngamma:0.5\nentityDistanceScaling:0.75\nao:true\nmipmapLevels:2\nbiomeBlendRadius:1\nparticles:0\nentityShadows:true\ncutoutLeaves:true\nimprovedTransparency:false\ngraphicsPreset:\"custom\"\ntextureFiltering:2\nmaxAnisotropyBit:3\ncloudRange:128\nweatherRadius:8\nbobView:true\nfullscreen:true\nchunkSectionFadeInTime:0.75\nvignette:true\nshowAutosaveIndicator:true\nattackIndicator:1\ninactivityFpsLimit:\"minimized\"\nprioritizeChunkUpdates:0\nmenuBackgroundBlurriness:5\n"
             case .graphics:
-                return "resolutionScale:75\nbatteryMode:true\n"
+                return "preset:custom\nresolutionScale:100\nbatteryMode:false\nanimatedTextures:true\nditherCutoutMips:false\nfxaa:false\ntaa:false\nsky:true\nfog:true\nweather:true\nshadowCache:false\nlodDistance:0\nfarDetail:full\ncaveCulling:true\nentityCulling:false\nchunkUpdates:0\nuploadBudgetKiB:0\nscreenshotQuality:1\npresentMode:mailbox\nframePacing:precise\nworkers:0\noverlay:off\n"
             }
         }
 

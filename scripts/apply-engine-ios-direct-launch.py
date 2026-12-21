@@ -1,4 +1,6 @@
 """Install the direct-launch host in a pinned, already patched iOS static entry."""
+import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -290,6 +292,34 @@ replace_once(game, "        self.draw_debug_overlay(b, safe_size);", """        
                     target, callbacks, wait,
                 ));
             }""")
+
+# Keep the performance overlay out of interactive menus on iPhone.
+replace_once(game, """            self.frame_graph
+                .draw(self.settings.horizon.overlay, b, &self.gui.atlas);""", """            if !cfg!(target_os = "ios") || self.screen == Screen::Playing {
+                self.frame_graph
+                    .draw(self.settings.horizon.overlay, b, &self.gui.atlas);
+            }""")
+
+# Read the same first-run files that Swift uses before the engine is launched.
+# Replace only the missing-file fallback. Saved settings keep their own parser.
+store = (project / "Core/Sources/LECMCore/HorizonGraphicsSettings.swift").read_text()
+render = src.parent.parent / "horizon-client-render/src"
+for name, filename in (("options", "settings.rs"), ("graphics", "graphics.rs")):
+    match = re.search(r'case \.' + name + r':\s+return ("(?:[^"\\]|\\.)*")', store)
+    if match is None:
+        raise ValueError(f"missing first-run settings for {name}")
+    config = json.dumps(json.loads(match[1]))
+    path = render / filename
+    original = path.read_text()
+    start = original.index("    fn first_run() -> Self {")
+    end = original.index("\n    }", start) + len("\n    }")
+    replace_once(path, original[start:end], f"""    fn first_run() -> Self {{
+        if cfg!(target_os = "ios") {{
+            Self::parse({config})
+        }} else {{
+            Self::default()
+        }}
+    }}""")
 
 apply_chat_ime(project, src, replace_once)
 apply_localization(src.parent.parent)
