@@ -78,7 +78,7 @@ if [[ "$engine_menu" == 1 ]]; then
         { echo 'error: nm could not list defined executable symbols.' >&2; exit 1; }
     missing=0
     for sym in main lecm_horizon_enter_host_ios lecm_horizon_request_start \
-        lecm_swift_mount_launcher lecm_swift_set_launcher_visible lecm_swift_pace_display lecm_swift_chat_show lecm_swift_chat_update lecm_swift_chat_hide lecm_horizon_chat_event lecm_prepare_probe_run lecm_wasm_run_i32 lecm_hmod_check lecm_hmod_directory lecm_hmod_discoverable; do
+        lecm_swift_mount_launcher lecm_swift_set_launcher_visible lecm_swift_pace_display lecm_swift_display_sample lecm_swift_chat_show lecm_swift_chat_update lecm_swift_chat_hide lecm_horizon_chat_event lecm_prepare_probe_run lecm_wasm_run_i32 lecm_hmod_check lecm_hmod_directory lecm_hmod_discoverable; do
         if ! grep -Fxq "_${sym}" "$work/menu-symbols"; then
             printf 'error: missing defined executable symbol: _%s\n' "$sym" >&2
             missing=1
@@ -131,8 +131,8 @@ else
 fi
 cp "$root/iOS/Info.plist" "$app/Info.plist"
 if [[ "$menu_distribution" == 1 ]]; then
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 0.0.19' "$app/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 19' "$app/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 0.0.20' "$app/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 20' "$app/Info.plist"
     [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" == dev.lecm.launcher ]]
 fi
 xcrun --sdk iphoneos actool "$root/iOS/Assets.xcassets" \
@@ -150,14 +150,14 @@ if [[ "$engine_menu" == 0 ]]; then
 fi
 ipa="LECM-preview-unsigned.ipa"
 if [[ "$menu_distribution" == 1 ]]; then
-    ipa="LECM-0.0.19-menu-unsigned.ipa"
+    ipa="LECM-0.0.20-menu-unsigned.ipa"
     game_payload="$(find "$work/Payload" "$rebuild" -type f \( -name '*.jar' -o -name 'asset-index.json' \) -print -quit)"
     if [[ -n "$game_payload" ]]; then
         echo 'error: refusing to package game resources.' >&2
         exit 1
     fi
-    (cd "$rebuild" && zip -q -y -r "$out/LECM-0.0.19-menu-rebuild.zip" .)
-    unzip -tq "$out/LECM-0.0.19-menu-rebuild.zip"
+    (cd "$rebuild" && zip -q -y -r "$out/LECM-0.0.20-menu-rebuild.zip" .)
+    unzip -tq "$out/LECM-0.0.20-menu-rebuild.zip"
 elif [[ "${LECM_DEVICE_DISTRIBUTION:-0}" == 1 ]]; then
     ipa="LECM-0.0.8-device-unsigned.ipa"
     xcrun nm -gU "$app/LECM" | grep ' _lecm_prepare_probe_run$' >/dev/null

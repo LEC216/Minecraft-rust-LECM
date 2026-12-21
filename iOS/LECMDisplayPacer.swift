@@ -6,6 +6,7 @@ import UIKit
 private final class LECMDisplayPacer: NSObject {
     static let shared = LECMDisplayPacer()
 
+    private(set) var sample = DisplayLinkSample()
     private var link: CADisplayLink?
     private var tickGame: (@convention(c) () -> Void)?
 
@@ -24,12 +25,22 @@ private final class LECMDisplayPacer: NSObject {
         link?.invalidate()
         link = nil
         tickGame = nil
+        sample = DisplayLinkSample()
     }
 
     @objc private func frame(_ link: CADisplayLink) {
         guard UIApplication.shared.applicationState == .active else { return }
+        sample.record(timestamp: link.timestamp, targetTimestamp: link.targetTimestamp)
         tickGame?()
     }
+}
+
+@MainActor
+@_cdecl("lecm_swift_display_sample")
+func lecmSwiftDisplaySample(_ target: UnsafeMutablePointer<Int32>, _ callbacks: UnsafeMutablePointer<Int32>) {
+    let sample = LECMDisplayPacer.shared.sample
+    target.pointee = sample.target
+    callbacks.pointee = sample.callbacks
 }
 
 @MainActor

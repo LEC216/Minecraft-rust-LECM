@@ -266,5 +266,30 @@ replace_once(src / "game/options.rs", """        let limit = self.framerate_limi
         }
         match self.settings.horizon.pacing {""")
 
+# The existing CPU sample excludes surface acquisition. Expose that wait
+# separately and compare the actual iOS callbacks with the effective cap.
+overlay = src / "perf_overlay.rs"
+replace_once(overlay, "pub struct FrameGraph {", """pub struct FrameGraph {
+    pub lecm_display: Option<(u32, i32, bool, i32, i32, f32)>,""")
+replace_once(overlay, '            format!("cpu {cpu:.1}  gpu {gpu:.1} ms"),\n        ];', '''            format!("cpu {cpu:.1}  gpu {gpu:.1} ms"),
+        ];
+        let mut lines = Vec::from(lines);
+        if let Some((requested, cap, battery, target, callbacks, wait)) = self.lecm_display {
+            let power = if battery { " BAT" } else { "" };
+            lines.push(format!("set {requested} cap {cap}{power}"));
+            lines.push(format!("iOS {target} cb {callbacks}"));
+            lines.push(format!("acquire {wait:.1} ms"));
+        }''')
+replace_once(game, "        self.draw_debug_overlay(b, safe_size);", """        self.draw_debug_overlay(b, safe_size);
+            #[cfg(target_os = "ios")]
+            if self.settings.horizon.overlay != horizon_client::graphics::Overlay::Off {
+                let (target, callbacks) = lecm_direct_host::display_sample();
+                let wait = self.renderer.as_ref().map_or(0.0, |r| r.last_wait.as_secs_f32() * 1000.0);
+                self.frame_graph.lecm_display = Some((
+                    self.settings.max_fps, self.framerate_limit(), self.settings.horizon.battery,
+                    target, callbacks, wait,
+                ));
+            }""")
+
 apply_chat_ime(project, src, replace_once)
 apply_localization(src.parent.parent)

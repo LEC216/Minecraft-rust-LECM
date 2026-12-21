@@ -11,6 +11,7 @@ use winit::{
 };
 
 unsafe extern "C" {
+    fn lecm_swift_display_sample(target: *mut i32, callbacks: *mut i32);
     fn lecm_swift_pace_display(view: *mut c_void, tick: extern "C" fn()) -> i32;
     fn lecm_swift_mount_launcher(parent: *mut c_void) -> i32;
     fn lecm_swift_set_launcher_visible(visible: i32, error: *const c_char);
@@ -32,6 +33,15 @@ extern "C" fn display_tick() {
 
 pub(super) fn display_pacing_active() -> bool {
     DISPLAY_PACED.load(AtomicOrdering::Acquire)
+}
+
+pub(super) fn display_sample() -> (i32, i32) {
+    let (mut target, mut callbacks) = (0, 0);
+    if display_pacing_active() {
+        // Main-thread HUD draw. Swift writes both outputs synchronously.
+        unsafe { lecm_swift_display_sample(&mut target, &mut callbacks) };
+    }
+    (target, callbacks)
 }
 
 fn stop_pacing_display() {
