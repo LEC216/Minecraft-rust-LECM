@@ -22,12 +22,12 @@ struct LauncherGraphicsPanel: View {
                     .font(.footnote).foregroundStyle(.secondary)
                 numberPicker("渲染分辨率", .resolutionScale, choices: [50, 60, 75, 85, 100, 125, 150, 175, 200], suffix: "%")
                 numberPicker("帧率上限", .maxFps, choices: [20, 30, 40, 50, 60, 90, 120, 260], suffix: " 帧")
-                Toggle("垂直同步", isOn: flag(.enableVsync))
-                if let settings = selected, (Int(settings[.maxFps]) ?? 0) > 60,
-                   settings[.batteryMode] == "true" {
-                    Text("游戏内的省电模式已开启，在世界中最多 60 帧。")
+                Toggle("Horizon 游戏省电模式", isOn: flag(.batteryMode))
+                if let settings = selected, settings[.batteryMode] == "true" {
+                    Text("当前世界帧率上限为 \(settings.worldFrameCap) 帧。要超过 60 帧，请关闭此开关。它与 iPhone 低电量模式相互独立。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Toggle("垂直同步", isOn: flag(.enableVsync))
             } else {
                 Button("重新读取画质设置", action: refresh).buttonStyle(.bordered)
             }

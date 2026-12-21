@@ -11,6 +11,41 @@ final class HorizonGraphicsSettingsTests: XCTestCase {
         try verify(game, HorizonGraphicsSettingsStore(gameDirectory: game))
     }
 
+    func testBatteryLimitIsIndependentOfFramePickerAndSurvivesRestart() throws {
+        try withGame { game, store in
+            try store.set(.maxFps, to: "120")
+            let options = game.appendingPathComponent("options.txt")
+            let original = try Data(contentsOf: options)
+            let before = try store.load()
+            XCTAssertEqual(before[.maxFps], "120")
+            XCTAssertEqual(before.worldFrameCap, 60)
+
+            try store.set(.batteryMode, to: "false")
+            let reopened = HorizonGraphicsSettingsStore(gameDirectory: game)
+            let after = try reopened.load()
+            XCTAssertEqual(after.worldFrameCap, 120)
+            XCTAssertEqual(after[.resolutionScale], "75")
+            XCTAssertEqual(try Data(contentsOf: options), original)
+
+            try reopened.set(.batteryMode, to: "true")
+            XCTAssertEqual(try store.load().worldFrameCap, 60)
+            try store.set(.maxFps, to: "40")
+            XCTAssertEqual(try store.load().worldFrameCap, 40)
+        }
+    }
+
+    func testBatteryTogglePreservesOtherGraphicsBytes() throws {
+        try withGame { game, store in
+            try FileManager.default.createDirectory(at: game, withIntermediateDirectories: true)
+            let url = game.appendingPathComponent("horizon-graphics.txt")
+            let text = "batteryMode:true\r\nresolutionScale:85\r\npickedShaderPack:night.zip\r\n"
+            try Data(text.utf8).write(to: url)
+            try store.set(.batteryMode, to: "false")
+            XCTAssertEqual(try Data(contentsOf: url), Data(text.replacingOccurrences(of: "true", with: "false").utf8))
+            XCTAssertEqual(try store.load()[.batteryMode], "false")
+        }
+    }
+
     func testFirstEditPreservesOtherPinnedIOSDefaultsAndDoesNotCreateSiblingFile() throws {
         try withGame { game, store in
             let options = game.appendingPathComponent("options.txt")

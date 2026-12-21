@@ -53,6 +53,12 @@ public struct HorizonGraphicsSettingsStore {
     }
 
     public struct Settings {
+        /// Configured cap during active gameplay, before any device or idle throttling.
+        var worldFrameCap: Int {
+            let requested = Int(self[.maxFps]) ?? 60
+            return self[.batteryMode] == "true" ? min(requested, 60) : requested
+        }
+
         fileprivate var values: [Setting: String]
         public subscript(_ setting: Setting) -> String { values[setting]! }
     }
