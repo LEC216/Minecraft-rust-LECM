@@ -17,11 +17,11 @@ on:
         type: boolean
         default: false
       engine_menu_distribution:
-        description: "生成 0.0.20 整合真机测试包与重建材料（未签名）"
+        description: "生成 0.0.21 整合真机测试包与重建材料（未签名）"
         type: boolean
         default: false
       release_draft:
-        description: "整合包构建成功后创建 0.0.20 发行草稿（不公开）"
+        description: "整合包构建成功后创建 0.0.21 发行草稿（不公开）"
         type: boolean
         default: false
       device_prepare:
@@ -118,10 +118,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.engine_menu_distribution }}
         with:
-          name: LECM-0.0.20-menu
+          name: LECM-0.0.21-menu
           path: |
-            dist/LECM-0.0.20-menu-unsigned.ipa
-            dist/LECM-0.0.20-menu-rebuild.zip
+            dist/LECM-0.0.21-menu-unsigned.ipa
+            dist/LECM-0.0.21-menu-rebuild.zip
           if-no-files-found: error
 
   release-draft:
@@ -133,14 +133,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: LECM-0.0.20-menu
+          name: LECM-0.0.21-menu
       - name: 核验整合包并上传至未公开的发行草稿
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ipa=LECM-0.0.20-menu-unsigned.ipa
-          rebuild=LECM-0.0.20-menu-rebuild.zip
+          ipa=LECM-0.0.21-menu-unsigned.ipa
+          rebuild=LECM-0.0.21-menu-rebuild.zip
           unzip -tq "$ipa"
           unzip -tq "$rebuild"
           python3 - "$ipa" <<'PY'
@@ -148,11 +148,11 @@ jobs:
           with zipfile.ZipFile(sys.argv[1]) as archive:
               info = plistlib.loads(archive.read('Payload/LECM.app/Info.plist'))
               assert info['CFBundleIdentifier'] == 'dev.lecm.launcher'
-              assert info['CFBundleShortVersionString'] == '0.0.20'
-              assert info['CFBundleVersion'] == '20'
+              assert info['CFBundleShortVersionString'] == '0.0.21'
+              assert info['CFBundleVersion'] == '21'
               assert archive.getinfo('Payload/LECM.app/LECM').file_size > 0
           PY
           sha256sum "$ipa" "$rebuild" | tee SHA256SUMS.txt
-          gh release create v0.0.20 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --draft --title 'LECM 0.0.20' --notes 'iPhone 未签名整合包与重建材料' \
+          gh release create v0.0.21 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft --title 'LECM 0.0.21' --notes 'iPhone 未签名整合包与重建材料' \
             "$ipa" "$rebuild" SHA256SUMS.txt

@@ -326,6 +326,7 @@ fn plate(''')
             raise ValueError(f"LECM language keys already exist: {locale}")
         data.update({k: pair[index] for k, pair in entries.items()})
         if locale == "zh_cn":
+            data["Battery Mode"] = "Horizon 游戏省电模式"
             for k, v in zh_patch.items():
                 data.setdefault(k, v)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

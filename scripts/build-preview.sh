@@ -131,8 +131,8 @@ else
 fi
 cp "$root/iOS/Info.plist" "$app/Info.plist"
 if [[ "$menu_distribution" == 1 ]]; then
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 0.0.20' "$app/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 20' "$app/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 0.0.21' "$app/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 21' "$app/Info.plist"
     [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" == dev.lecm.launcher ]]
 fi
 xcrun --sdk iphoneos actool "$root/iOS/Assets.xcassets" \
@@ -150,14 +150,14 @@ if [[ "$engine_menu" == 0 ]]; then
 fi
 ipa="LECM-preview-unsigned.ipa"
 if [[ "$menu_distribution" == 1 ]]; then
-    ipa="LECM-0.0.20-menu-unsigned.ipa"
+    ipa="LECM-0.0.21-menu-unsigned.ipa"
     game_payload="$(find "$work/Payload" "$rebuild" -type f \( -name '*.jar' -o -name 'asset-index.json' \) -print -quit)"
     if [[ -n "$game_payload" ]]; then
         echo 'error: refusing to package game resources.' >&2
         exit 1
     fi
-    (cd "$rebuild" && zip -q -y -r "$out/LECM-0.0.20-menu-rebuild.zip" .)
-    unzip -tq "$out/LECM-0.0.20-menu-rebuild.zip"
+    (cd "$rebuild" && zip -q -y -r "$out/LECM-0.0.21-menu-rebuild.zip" .)
+    unzip -tq "$out/LECM-0.0.21-menu-rebuild.zip"
 elif [[ "${LECM_DEVICE_DISTRIBUTION:-0}" == 1 ]]; then
     ipa="LECM-0.0.8-device-unsigned.ipa"
     xcrun nm -gU "$app/LECM" | grep ' _lecm_prepare_probe_run$' >/dev/null
