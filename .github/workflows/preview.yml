@@ -1,60 +1,24 @@
-name: LECM PixelCloud server ZIP
+name: Upload PixelCloud ZIP
 on:
   workflow_dispatch:
 permissions:
   actions: read
-  contents: read
+  contents: write
 jobs:
-  package:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 35
-    env:
-      HORIZON_REF: 41bdb7d7c8aa518970ffbe54736bea37b8337c68
+  upload:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: LECM-0.0.21-server-linux-x86_64
-          run-id: 50961882581
-          github-token: ${{ github.token }}
-          path: previous
-      - name: 复用二进制并生成 PixelCloud ZIP
-        run: |
-          set -euo pipefail
-          unzip -q previous/LECM-0.0.21-server-linux-x86_64.zip -d pack
-          grep -Fx "Horizon $HORIZON_REF" pack/VERSION.txt
-          chmod 755 pack/bin/*
-          mkdir -p pack/{mods,overrides,engine}
-          git init engine
-          git -C engine fetch --depth 1 https://github.com/Jotspot/horizon-ios.git "$HORIZON_REF"
-          test "$(git -C engine rev-parse FETCH_HEAD)" = "$HORIZON_REF"
-          git -C engine archive FETCH_HEAD research-lock.json mods/horizon/src/test/java crates/horizon-prepare/src/exporters.rs | tar -x -C pack/engine
-          cp scripts/serverpack/{run.sh,prepare.py} pack/
-          chmod 755 pack/run.sh
-          printf '%s\n' 'PixelCloud 启动命令为 sh run.sh。首次启动需要 Python 3、JDK 25 和联网下载 Mojang 资源。' '请阅读 Minecraft EULA，接受后在实例中设置 eula.txt。端口由 SERVER_PORT 提供。' >pack/README.txt
-          printf '%s\n' '预留 PixelCloud 覆盖目录。' >pack/overrides/README.txt
-          (cd pack && zip -qr ../LECM-0.0.21-PixelCloud-linux-x86_64.zip .)
-          unzip -tq LECM-0.0.21-PixelCloud-linux-x86_64.zip
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: 从空目录验证首次资源准备及服务端初始化
-        run: |
-          set -euo pipefail
-          unzip -q LECM-0.0.21-PixelCloud-linux-x86_64.zip -d smoke
-          cd smoke
-          sh run.sh --prepare-only >"$RUNNER_TEMP/prepare.log" 2>&1 || {
-            tail -50 "$RUNNER_TEMP/prepare.log"
-            while IFS= read -r line; do printf '::error::%s\n' "${line//%/%25}"; done < <(tail -8 "$RUNNER_TEMP/prepare.log")
-            exit 1
-          }
-          test -s resources/horizon-resources.json
-          ./bin/horizon-client --resources "$PWD/resources" --dedicated --nogui --initSettings
-          test -f server.properties
-          test -f eula.txt
-      - uses: actions/upload-artifact@v4
-        with:
           name: LECM-0.0.21-PixelCloud-linux-x86_64
-          path: LECM-0.0.21-PixelCloud-linux-x86_64.zip
-          if-no-files-found: error
+          run-id: 50965555203
+          github-token: ${{ github.token }}
+      - name: Upload verified ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file=LECM-0.0.21-PixelCloud-linux-x86_64.zip
+          unzip -tq "$file"
+          unzip -p "$file" VERSION.txt | grep -Fx 'Horizon 41bdb7d7c8aa518970ffbe54736bea37b8337c68'
+          gh release upload v0.0.21 "$file" --repo "$GITHUB_REPOSITORY"
