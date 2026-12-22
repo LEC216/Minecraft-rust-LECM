@@ -27,7 +27,7 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: 编译服务端
         run: |
-          if ! cargo build --locked --release --manifest-path horizon/Cargo.toml -p horizon-client --bin horizon-client -p horizon-server -p horizon-prepare >"$RUNNER_TEMP/cargo-build.log" 2>&1; then
+          if ! cargo build --locked --release --manifest-path horizon/Cargo.toml -p horizon-client -p horizon-server -p horizon-prepare --bin horizon-client --bin horizon-server --bin horizon-prepare >"$RUNNER_TEMP/cargo-build.log" 2>&1; then
             tail -80 "$RUNNER_TEMP/cargo-build.log"
             while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
@@ -36,8 +36,16 @@ jobs:
           fi
       - name: 验证并打包 ZIP
         run: |
+          set -euo pipefail
           mkdir -p pack/bin
-          cp horizon/target/release/{horizon-client,horizon-server,horizon-prepare} pack/bin/
+          for binary in horizon-client horizon-server horizon-prepare; do
+            input="horizon/target/release/$binary"
+            if [[ ! -x "$input" ]]; then
+              echo "::error::Missing executable $input"
+              exit 1
+            fi
+            cp "$input" pack/bin/
+          done
           cp horizon/LICENSE pack/
           pack/bin/horizon-server --version || { echo "::error::horizon-server --version smoke test failed"; exit 1; }
           printf 'LECM 0.0.21\nHorizon %s\nMinecraft Java 26.3\nLinux x86_64\n' "$HORIZON_REF" >pack/VERSION.txt
