@@ -10,21 +10,36 @@ jobs:
       HORIZON_REF: 41bdb7d7c8aa518970ffbe54736bea37b8337c68
       CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
-      - run: |
+      - name: 核对引擎提交与游戏版本
+        run: |
           set -euo pipefail
           git init horizon
           git -C horizon fetch --depth 1 https://github.com/Jotspot/horizon-ios.git "$HORIZON_REF"
           git -C horizon checkout --detach FETCH_HEAD
           test "$(git -C horizon rev-parse HEAD)" = "$HORIZON_REF"
           grep -F 'VANILLA_VERSION: &str = "26.3"' horizon/crates/horizon-core/src/version.rs
+      - name: 安装 Linux 依赖
+        run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev
+      - name: 安装 Rust 工具链
+        run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          cargo build --locked --release --manifest-path horizon/Cargo.toml -p horizon-client --bin horizon-client -p horizon-server -p horizon-prepare
+      - name: 编译服务端
+        run: |
+          if ! cargo build --locked --release --manifest-path horizon/Cargo.toml -p horizon-client --bin horizon-client -p horizon-server -p horizon-prepare >"$RUNNER_TEMP/cargo-build.log" 2>&1; then
+            tail -80 "$RUNNER_TEMP/cargo-build.log"
+            while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done < <(grep -E '^error|^  = note:|^Caused by:|^  process' "$RUNNER_TEMP/cargo-build.log" | tail -12)
+            exit 1
+          fi
+      - name: 验证并打包 ZIP
+        run: |
           mkdir -p pack/bin
           cp horizon/target/release/{horizon-client,horizon-server,horizon-prepare} pack/bin/
           cp horizon/LICENSE pack/
-          pack/bin/horizon-server --version
+          pack/bin/horizon-server --version || { echo "::error::horizon-server --version smoke test failed"; exit 1; }
           printf 'LECM 0.0.21\nHorizon %s\nMinecraft Java 26.3\nLinux x86_64\n' "$HORIZON_REF" >pack/VERSION.txt
           cat >pack/run.sh <<'SH'
           #!/bin/sh
