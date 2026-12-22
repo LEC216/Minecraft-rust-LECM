@@ -1,158 +1,51 @@
-name: LECM iOS Preview
-run-name: ${{ inputs.build_title }}
-
+name: LECM server package
 on:
   workflow_dispatch:
-    inputs:
-      build_title:
-        description: "必填：用中文说明这次构建要验证什么（例如：验证 Horizon 能否读取手机端资源）"
-        type: string
-        required: true
-      engine_startup_check:
-        description: "只验证 Horizon 启动入口能否链接到 iPhoneOS，不打包"
-        type: boolean
-        default: false
-      engine_menu_link_check:
-        description: "验证启动器、资源组装器和 Horizon 能否链接进同一个 iPhoneOS App，不打包"
-        type: boolean
-        default: false
-      engine_menu_distribution:
-        description: "生成 0.0.21 整合真机测试包与重建材料（未签名）"
-        type: boolean
-        default: false
-      release_draft:
-        description: "整合包构建成功后创建 0.0.21 发行草稿（不公开）"
-        type: boolean
-        default: false
-      device_prepare:
-        description: "Build the experimental on-device resource assembly app and rebuild materials"
-        type: boolean
-        default: false
-
-permissions:
-  contents: read
-
-concurrency:
-  group: lecm-ios-preview-${{ github.sha }}
-  cancel-in-progress: false
-
 jobs:
-  preview:
-    if: ${{ ! inputs.engine_startup_check && ! inputs.engine_menu_link_check && ! inputs.engine_menu_distribution }}
-    name: Build unsigned launcher preview
-    runs-on: macos-26
-    timeout-minutes: 30
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.1
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-ios
-      - run: cargo test --locked --manifest-path runtime/Cargo.toml
-      - run: bash scripts/test-runtime-abi.sh
-      - run: swift test --package-path Core
-      - name: Link resource preparation probe with iPhoneOS Swift
-        if: ${{ ! inputs.device_prepare }}
-        run: bash scripts/check-device-preparer.sh --check-ios-abi
-      - name: Build launcher and compile app icon
-        env:
-          LECM_DEVICE_DISTRIBUTION: ${{ inputs.device_prepare && '1' || '0' }}
-          LECM_DEVICE_PREPARE: ${{ inputs.device_prepare && '1' || '0' }}
-        run: bash scripts/build-preview.sh
-      - uses: actions/upload-artifact@v4
-        if: ${{ ! inputs.device_prepare }}
-        with:
-          name: LECM-preview-unsigned
-          path: dist/LECM-preview-unsigned.ipa
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.device_prepare }}
-        with:
-          name: LECM-0.0.8-device
-          path: |
-            dist/LECM-0.0.8-device-unsigned.ipa
-            dist/LECM-0.0.8-rebuild.zip
-          if-no-files-found: error
-
-  engine-startup:
-    if: ${{ inputs.engine_startup_check || inputs.engine_menu_link_check || inputs.engine_menu_distribution }}
-    name: 验证 Horizon 的 iPhoneOS 启动和模组
-    runs-on: macos-26-intel
+  package:
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: 1.100.1
+      HORIZON_REF: 41bdb7d7c8aa518970ffbe54736bea37b8337c68
+      CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: 安装 Rust 与 iPhoneOS 目标
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-ios
-      - name: 确认菜单打包模式未与其他模式混用
-        if: ${{ inputs.engine_menu_distribution && (inputs.engine_startup_check || inputs.engine_menu_link_check || inputs.device_prepare) }}
-        run: |
-          echo '菜单打包不能与其他构建选项同时选择。' >&2
-          exit 2
-      - name: 安装同版本 Rust LLVM 检查工具
-        if: ${{ inputs.engine_menu_link_check || inputs.engine_menu_distribution }}
-        run: rustup component add llvm-tools --toolchain "$RUSTUP_TOOLCHAIN"
-      - name: 测试 Wasm 沙盒和原生接口
-        if: ${{ inputs.engine_menu_link_check || inputs.engine_menu_distribution }}
-        run: cargo test --locked --manifest-path wasm-sandbox/Cargo.toml
-      - name: 测试区块距离、触控灵敏度、启动器存储和刷新采样
-        if: ${{ inputs.engine_menu_distribution }}
-        run: swift test --package-path Core --filter 'Horizon(GraphicsSettings|TouchSensitivity)Tests|LauncherStorageTests|DisplayLinkSampleTests'
-      - name: 验证启动交接并链接完整启动器
-        if: ${{ inputs.engine_menu_link_check || inputs.engine_menu_distribution }}
-        env:
-          LECM_DEVICE_PREPARE: 1
-          LECM_ENGINE_MENU_LINK_CHECK: ${{ inputs.engine_menu_link_check && '1' || '0' }}
-          LECM_ENGINE_MENU_DISTRIBUTION: ${{ inputs.engine_menu_distribution && '1' || '0' }}
-        run: |
-          bash scripts/test-engine-launch-request.sh
-          bash scripts/build-preview.sh
-      - name: 测试路径并链接原生启动入口
-        if: ${{ !inputs.engine_menu_link_check && !inputs.engine_menu_distribution }}
-        run: bash scripts/check-engine-ios-startup.sh --check-ios
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.engine_menu_distribution }}
-        with:
-          name: LECM-0.0.21-menu
-          path: |
-            dist/LECM-0.0.21-menu-unsigned.ipa
-            dist/LECM-0.0.21-menu-rebuild.zip
-          if-no-files-found: error
-
-  release-draft:
-    if: ${{ inputs.release_draft && inputs.engine_menu_distribution && github.ref == 'refs/heads/main' }}
-    needs: engine-startup
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: LECM-0.0.21-menu
-      - name: 核验整合包并上传至未公开的发行草稿
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
+      - run: |
           set -euo pipefail
-          ipa=LECM-0.0.21-menu-unsigned.ipa
-          rebuild=LECM-0.0.21-menu-rebuild.zip
-          unzip -tq "$ipa"
-          unzip -tq "$rebuild"
-          python3 - "$ipa" <<'PY'
-          import plistlib, sys, zipfile
-          with zipfile.ZipFile(sys.argv[1]) as archive:
-              info = plistlib.loads(archive.read('Payload/LECM.app/Info.plist'))
-              assert info['CFBundleIdentifier'] == 'dev.lecm.launcher'
-              assert info['CFBundleShortVersionString'] == '0.0.21'
-              assert info['CFBundleVersion'] == '21'
-              assert archive.getinfo('Payload/LECM.app/LECM').file_size > 0
-          PY
-          sha256sum "$ipa" "$rebuild" | tee SHA256SUMS.txt
-          gh release create v0.0.21 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --draft --title 'LECM 0.0.21' --notes 'iPhone 未签名整合包与重建材料' \
-            "$ipa" "$rebuild" SHA256SUMS.txt
+          git init horizon
+          git -C horizon fetch --depth 1 https://github.com/Jotspot/horizon-ios.git "$HORIZON_REF"
+          git -C horizon checkout --detach FETCH_HEAD
+          test "$(git -C horizon rev-parse HEAD)" = "$HORIZON_REF"
+          grep -F 'VANILLA_VERSION: &str = "26.3"' horizon/crates/horizon-core/src/version.rs
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --locked --release --manifest-path horizon/Cargo.toml -p horizon-client --bin horizon-client -p horizon-server -p horizon-prepare
+          mkdir -p pack/bin
+          cp horizon/target/release/{horizon-client,horizon-server,horizon-prepare} pack/bin/
+          cp horizon/LICENSE pack/
+          pack/bin/horizon-server --version
+          printf 'LECM 0.0.21\nHorizon %s\nMinecraft Java 26.3\nLinux x86_64\n' "$HORIZON_REF" >pack/VERSION.txt
+          cat >pack/run.sh <<'SH'
+          #!/bin/sh
+          set -eu
+          cd "$(dirname "$0")"
+          port=${SERVER_PORT:-${PORT:-25565}}
+          resources=${HORIZON_RESOURCES:-"$PWD/resources"}
+          test -r "$resources/horizon-resources.json" || {
+            echo '请在 resources/ 放入已准备的 Minecraft Java 26.3 资源' >&2
+            exit 1
+          }
+          chmod u+x bin/horizon-client
+          exec ./bin/horizon-client --resources "$resources" --dedicated --nogui --port "$port"
+          SH
+          chmod 755 pack/run.sh
+          sh -n pack/run.sh
+          printf '%s\n' '面板须支持 Linux x86_64 与自定义命令 sh run.sh。请自行准备 Minecraft Java 26.3 资源并阅读 EULA。' 'https://github.com/Jotspot/horizon-ios/blob/41bdb7d7c8aa518970ffbe54736bea37b8337c68/docs/hosting.md' >pack/README.txt
+          (cd pack && zip -qr ../LECM-0.0.21-server-linux-x86_64.zip .)
+          unzip -tq LECM-0.0.21-server-linux-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LECM-0.0.21-server-linux-x86_64
+          path: LECM-0.0.21-server-linux-x86_64.zip
+          if-no-files-found: error
