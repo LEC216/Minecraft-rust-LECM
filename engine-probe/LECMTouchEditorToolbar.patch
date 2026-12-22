@@ -1,0 +1,452 @@
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -309,9 +309,6 @@
+     }
+     pub fn draw(&self, b: &mut HudBatch, a: &HudAtlas) {
+         let (w, h) = (b.width, b.height);
+-        if self.editor.is_some() {
+-            self.draw_editor_toolbar(b, a);
+-        }
+         let state = self.state();
+         for control in Control::ALL {
+             if !self.visible(control) {
+@@ -504,6 +501,7 @@
+         self.draw_custom(b, a);
+         if self.editor.is_some() {
+             self.draw_editor(b, a);
++            self.draw_editor_toolbar(b, a);
+         } else if let Some(point) = self.pointer() {
+             let center = [point[0] * w, point[1] * h];
+             let radius = self.settings.circle_size / 2.0;
+diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-client-render/src/touch/editor.rs
+--- a/crates/horizon-client-render/src/touch/editor.rs
++++ b/crates/horizon-client-render/src/touch/editor.rs
+@@ -12,8 +12,44 @@
+     key_picker: bool,
+     key_page: usize,
+     raw_keys: bool,
++    toolbar_open: bool,
++    toolbar_press: Option<(u64, ToolbarAction)>,
+ }
+
++// The hitboxes and paint share these normalized viewport rectangles.
++const TOOLBAR: [f32; 4] = [0.075, 0.85, 0.85, 0.125];
++const TOOLBAR_HANDLE: [f32; 4] = [0.015, 0.865, 0.055, 0.095];
++const REMOVE_BUTTON: [f32; 4] = [0.32, 0.804, 0.36, 0.042];
++const OPACITY_BUTTON: [f32; 4] = [0.32, 0.757, 0.17, 0.044];
++const SIZE_BUTTON: [f32; 4] = [0.51, 0.757, 0.17, 0.044];
++const CREATE_BUTTON: [f32; 4] = [0.22, 0.754, 0.56, 0.074];
++const KEY_PREVIOUS: [f32; 4] = [0.2, 0.777, 0.18, 0.065];
++const KEY_BACK: [f32; 4] = [0.41, 0.777, 0.18, 0.065];
++const KEY_NEXT: [f32; 4] = [0.62, 0.777, 0.18, 0.065];
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum ToolbarAction { Toggle, Add, Reset, Cancel, Save }
++
++impl ToolbarAction {
++    const BUTTONS: [Self; 4] = [Self::Add, Self::Reset, Self::Cancel, Self::Save];
++
++    fn rect(self) -> [f32; 4] {
++        let x = match self {
++            Self::Toggle => return TOOLBAR_HANDLE,
++            Self::Add => 0.095,
++            Self::Reset => 0.30,
++            Self::Cancel => 0.505,
++            Self::Save => 0.71,
++        };
++        [x, 0.865, 0.195, 0.095]
++    }
++
++    fn hit(point: [f32; 2], open: bool) -> Option<Self> {
++        if layout::contains(TOOLBAR_HANDLE, point) { return Some(Self::Toggle); }
++        open.then(|| Self::BUTTONS.into_iter().find(|action| layout::contains(action.rect(), point))).flatten()
++    }
++}
++
+ enum Drag {
+     Control([f32; 2]),
+     Slider(usize),
+@@ -34,6 +70,8 @@
+             key_picker: false,
+             key_page: 0,
+             raw_keys: false,
++            toolbar_open: true,
++            toolbar_press: None,
+         });
+     }
+     pub fn cancel_editor(&mut self) {
+@@ -48,47 +86,68 @@
+         let Some(mut e) = self.editor.take() else {
+             return false;
+         };
++        // Arm on touch down and commit only on the same finger's release
++        // inside the same button. A key dragged over the bar is never saved.
++        let hit = ToolbarAction::hit(p, e.toolbar_open);
++        if let Some((owner, action)) = e.toolbar_press {
++            if owner == id && ended {
++                e.toolbar_press = None;
++                if hit == Some(action) {
++                    self.clicked = true;
++                    match action {
++                        ToolbarAction::Save => match self.settings.save() {
++                            Ok(()) => { self.clear(); return true; }
++                            Err(error) => e.error = Some(error.to_string()),
++                        },
++                        ToolbarAction::Cancel => {
++                            self.settings = e.original;
++                            self.clear();
++                            return true;
++                        }
++                        ToolbarAction::Reset => {
++                            let mode = self.settings.mode.index();
++                            self.settings.layouts[mode] = Settings::default().layouts[mode];
++                            self.settings.button_visibility = [0; 14];
++                            for (i, button) in self.settings.custom_buttons.iter_mut().enumerate() {
++                                button.layouts[mode] = CustomButton::new(button.key.clone(), i).layouts[mode];
++                            }
++                            e.error = None;
++                        }
++                        ToolbarAction::Add => {
++                            e.palette = !e.palette;
++                            e.selected = None;
++                            e.selected_custom = None;
++                            e.key_picker = false;
++                            e.drag = None;
++                        }
++                        ToolbarAction::Toggle => e.toolbar_open = !e.toolbar_open,
++                    }
++                }
++            }
++            self.editor = Some(e);
++            return false;
++        }
++        if started && (hit.is_some() || (e.toolbar_open && layout::contains(TOOLBAR, p))) {
++            if e.toolbar_press.is_none() && e.drag.is_none() {
++                e.toolbar_press = hit.map(|action| (id, action));
++            }
++            self.editor = Some(e);
++            return false;
++        }
+         self.clicked |= started;
+         if self.edit_custom(&mut e, id, p, started, ended) {
+             self.editor = Some(e);
+             return false;
+         }
+         if started {
+-            if layout::contains([0.02, 0.04, 0.105, 0.075], p) {
+-                match self.settings.save() {
+-                    Ok(()) => {
+-                        self.clear();
+-                        return true;
+-                    }
+-                    Err(error) => e.error = Some(error.to_string()),
+-                }
+-            } else if layout::contains([0.135, 0.04, 0.105, 0.075], p) {
+-                self.settings = e.original;
+-                self.clear();
+-                return true;
+-            } else if layout::contains([0.25, 0.04, 0.105, 0.075], p) {
+-                self.settings.layouts[self.settings.mode.index()] =
+-                    Settings::default().layouts[self.settings.mode.index()];
+-                self.settings.button_visibility = [0; 14];
+-                for (i, button) in self.settings.custom_buttons.iter_mut().enumerate() {
+-                    button.layouts[self.settings.mode.index()] =
+-                        CustomButton::new(button.key.clone(), i).layouts
+-                            [self.settings.mode.index()];
+-                }
+-            } else if layout::contains([0.02, 0.13, 0.335, 0.075], p) {
+-                e.palette = !e.palette;
+-                e.selected = None;
+-                e.selected_custom = None;
+-                e.key_picker = false;
+-                e.drag = None;
+-            } else if e.palette {
++            if e.palette {
+                 for (index, control) in Control::ALL.into_iter().enumerate() {
+                     if layout::contains(palette_rect(index), p) {
+                         let show = !self.visible(control);
+                         self.settings.button_visibility[index] = if show { 1 } else { 2 };
+                     }
+                 }
+-            } else if layout::contains([0.32, 0.88, 0.36, 0.07], p) && e.selected.is_some() {
++            } else if layout::contains(REMOVE_BUTTON, p) && e.selected.is_some() {
+                 self.settings.button_visibility[e.selected.unwrap() as usize] = 2;
+                 e.selected = None;
+                 e.drag = None;
+@@ -102,9 +161,9 @@
+                 && e.option.is_some()
+             {
+                 e.drag = Some((id, Drag::Slider(e.option.unwrap())));
+-            } else if layout::contains([0.32, 0.79, 0.17, 0.07], p) && e.selected.is_some() {
++            } else if layout::contains(OPACITY_BUTTON, p) && e.selected.is_some() {
+                 e.option = Some(1);
+-            } else if layout::contains([0.51, 0.79, 0.17, 0.07], p) && e.selected.is_some() {
++            } else if layout::contains(SIZE_BUTTON, p) && e.selected.is_some() {
+                 e.option = Some(0);
+             } else if let Some(c) = Control::ALL.into_iter().rev().find(|c| {
+                 self.visible(*c) && layout::contains(self.placement(*c).rect(self.aspect()), p)
+@@ -167,14 +226,32 @@
+         false
+     }
+     pub(super) fn draw_editor_toolbar(&self, b: &mut HudBatch, a: &HudAtlas) {
+-        for (rect, label) in [
+-            ([0.02, 0.04, 0.105, 0.075], "Done"),
+-            ([0.135, 0.04, 0.105, 0.075], "Cancel"),
+-            ([0.25, 0.04, 0.105, 0.075], "Reset"),
+-            ([0.02, 0.13, 0.335, 0.075], "Add buttons..."),
+-        ] {
+-            plate(b, a, rect, label, false);
++        let Some(editor) = &self.editor else { return; };
++        let (w, h) = (b.width, b.height);
++        if editor.toolbar_open {
++            let [x, y, tw, th] = TOOLBAR;
++            b.fill(a, x * w, y * h, tw * w, th * h, rgba(20, 16, 14, 252));
++            for (action, label) in [
++                (ToolbarAction::Add, "添加按键"),
++                (ToolbarAction::Reset, "重置"),
++                (ToolbarAction::Cancel, "取消"),
++                (ToolbarAction::Save, "保存"),
++            ] {
++                let pressed = editor.toolbar_press.is_some_and(|(_, current)| current == action);
++                let (bg, fg) = match (action, pressed) {
++                    (ToolbarAction::Save, false) => (rgba(255, 158, 95, 255), rgba(28, 15, 8, 255)),
++                    (ToolbarAction::Save, true) => (rgba(255, 190, 145, 255), rgba(28, 15, 8, 255)),
++                    (ToolbarAction::Reset, false) => (rgba(81, 49, 41, 255), rgba(255, 212, 199, 255)),
++                    (_, true) => (rgba(110, 79, 65, 255), rgba(255, 250, 246, 255)),
++                    _ => (rgba(57, 45, 40, 255), rgba(255, 250, 246, 255)),
++                };
++                toolbar_button(b, a, action.rect(), label, bg, fg);
++            }
+         }
++        toolbar_button(
++            b, a, TOOLBAR_HANDLE, if editor.toolbar_open { "‹" } else { "›" },
++            rgba(46, 36, 31, 255), rgba(255, 250, 246, 255),
++        );
+     }
+
+     pub(super) fn draw_editor(&self, b: &mut HudBatch, a: &HudAtlas) {
+@@ -182,16 +259,16 @@
+         let (w, h) = (b.width, b.height);
+         let text = rgba(245, 245, 245, 255);
+         if let Some(selected) = e.selected {
+-            plate(b, a, [0.32, 0.88, 0.36, 0.07], "Remove button", false);
++            plate(b, a, REMOVE_BUTTON, "Remove button", false);
+             let p = self.placement(selected);
+             plate(
+                 b,
+                 a,
+-                [0.32, 0.79, 0.17, 0.07],
+-                "Opacity",
++                OPACITY_BUTTON,
++                "Opacity",
+                 e.option == Some(1),
+             );
+-            plate(b, a, [0.51, 0.79, 0.17, 0.07], "Size", e.option == Some(0));
++            plate(b, a, SIZE_BUTTON, "Size", e.option == Some(0));
+             if let Some(option) = e.option {
+                 b.fill(
+                     a,
+@@ -206,9 +283,9 @@
+                     a,
+                     [0.32, 0.61, 0.36, 0.06],
+                     if e.apply_all {
+-                        "Apply to all: On"
++                        "Apply to all: On"
+                     } else {
+-                        "Apply to all: Off"
++                        "Apply to all: Off"
+                     },
+                     e.apply_all,
+                 );
+@@ -272,21 +349,32 @@
+         if e.error.is_some() {
+             b.text(
+                 a,
+-                "Save failed. Retry Done.",
++                "保存失败，请重试。",
+                 w * 0.33,
+-                h * 0.88,
++                h * 0.10,
+                 rgba(255, 120, 120, 255),
+                 true,
+             );
+         }
+     }
+ }
++fn toolbar_button(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], label: &str, bg: u32, fg: u32) {
++    let [x, y, w, h] = [x * b.width, y * b.height, w * b.width, h * b.height];
++    b.fill(a, x, y, w, h, bg);
++    let width = HudBatch::text_width(a, label).max(1.0);
++    let scale = (w * 0.87 / width).min(h * 0.72 / 9.0).clamp(0.3, 2.4);
++    let center = [x + w / 2.0, y + h / 2.0];
++    let start = b.vertices.len();
++    b.text(a, label, center[0] - width / 2.0, center[1] - 4.0, fg, false);
++    b.scale_since(start, center[0], center[1], scale, scale);
++}
++
+ fn palette_rect(index: usize) -> [f32; 4] {
+     [
+         0.22 + (index % 2) as f32 * 0.29,
+-        0.17 + (index / 2) as f32 * 0.11,
++        0.16 + (index / 2) as f32 * 0.083,
+         0.27,
+-        0.09,
++        0.072,
+     ]
+ }
+ fn plate(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], label: &str, on: bool) {
+@@ -345,9 +433,6 @@
+         started: bool,
+         ended: bool,
+     ) -> bool {
+-        if p[1] < 0.13 && started {
+-            return false;
+-        }
+         if e.key_picker {
+             if started {
+                 if layout::contains([0.15, 0.16, 0.33, 0.06], p) {
+@@ -356,11 +441,11 @@
+                 } else if layout::contains([0.52, 0.16, 0.33, 0.06], p) {
+                     e.raw_keys = true;
+                     e.key_page = 0;
+-                } else if layout::contains([0.2, 0.86, 0.18, 0.07], p) {
++                } else if layout::contains(KEY_PREVIOUS, p) {
+                     e.key_page = e.key_page.saturating_sub(1);
+-                } else if layout::contains([0.41, 0.86, 0.18, 0.07], p) {
++                } else if layout::contains(KEY_BACK, p) {
+                     e.key_picker = false;
+-                } else if layout::contains([0.62, 0.86, 0.18, 0.07], p) {
++                } else if layout::contains(KEY_NEXT, p) {
+                     e.key_page = (e.key_page + 1)
+                         .min(super::custom::choices(e.raw_keys).len().saturating_sub(1) / 8);
+                 } else {
+@@ -382,7 +467,7 @@
+             }
+             return true;
+         }
+-        if e.palette && started && layout::contains([0.22, 0.84, 0.56, 0.07], p) {
++        if e.palette && started && layout::contains(CREATE_BUTTON, p) {
+             if self.settings.custom_buttons.len() < 32 {
+                 let index = self.settings.custom_buttons.len();
+                 self.settings
+@@ -409,7 +494,7 @@
+                 e.drag = None;
+                 return true;
+             }
+-            if layout::contains([0.32, 0.88, 0.36, 0.07], p) {
++            if layout::contains(REMOVE_BUTTON, p) {
+                 self.settings
+                     .custom_buttons
+                     .remove(e.selected_custom.unwrap());
+@@ -417,11 +502,11 @@
+                 e.drag = None;
+                 return true;
+             }
+-            if layout::contains([0.32, 0.79, 0.17, 0.07], p) {
++            if layout::contains(OPACITY_BUTTON, p) {
+                 e.option = Some(1);
+                 return true;
+             }
+-            if layout::contains([0.51, 0.79, 0.17, 0.07], p) {
++            if layout::contains(SIZE_BUTTON, p) {
+                 e.option = Some(0);
+                 return true;
+             }
+@@ -501,7 +586,7 @@
+     fn draw_custom_editor(&self, b: &mut HudBatch, a: &HudAtlas, e: &Editor) {
+         let (w, h) = (b.width, b.height);
+         if e.palette {
+-            plate(b, a, [0.22, 0.84, 0.56, 0.07], "Create button...", false);
++            plate(b, a, CREATE_BUTTON, "Create button...", false);
+         }
+         if let Some(i) = e.selected_custom
+             && !e.palette
+@@ -512,18 +597,18 @@
+                 b,
+                 a,
+                 [0.32, 0.54, 0.36, 0.07],
+-                &format!("Action: {}", self.settings.custom_buttons[i].label()),
++                &format!("Action: {}", self.settings.custom_buttons[i].label()),
+                 false,
+             );
+             plate(
+                 b,
+                 a,
+-                [0.32, 0.79, 0.17, 0.07],
+-                "Opacity",
++                OPACITY_BUTTON,
++                "Opacity",
+                 e.option == Some(1),
+             );
+-            plate(b, a, [0.51, 0.79, 0.17, 0.07], "Size", e.option == Some(0));
+-            plate(b, a, [0.32, 0.88, 0.36, 0.07], "Remove button", false);
++            plate(b, a, SIZE_BUTTON, "Size", e.option == Some(0));
++            plate(b, a, REMOVE_BUTTON, "Remove button", false);
+             if let Some(option) = e.option {
+                 let value = if option == 0 {
+                     (p.size - 0.045) / 0.405
+@@ -547,7 +632,7 @@
+                     a,
+                     &format!(
+                         "{} {:.0}%",
+-                        if option == 0 { "Size" } else { "Opacity" },
++                        if option == 0 { "Size" } else { "Opacity" },
+                         percent
+                     ),
+                     w * 0.325,
+@@ -579,11 +664,11 @@
+                 w * 0.12,
+                 h * 0.14,
+                 w * 0.76,
+-                h * 0.81,
++                h * 0.71,
+                 rgba(15, 15, 15, 250),
+             );
+-            plate(b, a, [0.15, 0.16, 0.33, 0.06], "Game action", !e.raw_keys);
+-            plate(b, a, [0.52, 0.16, 0.33, 0.06], "Keyboard key", e.raw_keys);
++            plate(b, a, [0.15, 0.16, 0.33, 0.06], "Game action", !e.raw_keys);
++            plate(b, a, [0.52, 0.16, 0.33, 0.06], "Keyboard key", e.raw_keys);
+             for (i, (_, label)) in super::custom::choices(e.raw_keys)
+                 .iter()
+                 .skip(e.key_page * 8)
+@@ -592,12 +677,35 @@
+             {
+                 plate(b, a, key_rect(i), label, false);
+             }
+-            plate(b, a, [0.2, 0.86, 0.18, 0.07], "Previous", false);
+-            plate(b, a, [0.41, 0.86, 0.18, 0.07], "Back", false);
+-            plate(b, a, [0.62, 0.86, 0.18, 0.07], "Next", false);
++            plate(b, a, KEY_PREVIOUS, "Previous", false);
++            plate(b, a, KEY_BACK, "Back", false);
++            plate(b, a, KEY_NEXT, "Next", false);
+         }
+     }
+ }
+ fn key_rect(i: usize) -> [f32; 4] {
+-    [0.15, 0.25 + i as f32 * 0.072, 0.7, 0.06]
++    [0.15, 0.245 + i as f32 * 0.066, 0.7, 0.058]
+ }
++
++#[cfg(test)]
++mod toolbar_tests {
++    use super::*;
++
++    #[test]
++    fn toolbar_uses_separate_hitboxes_and_leaves_modal_controls_visible() {
++        for (i, action) in ToolbarAction::BUTTONS.into_iter().enumerate() {
++            let [x, y, w, h] = action.rect();
++            let center = [x + w / 2.0, y + h / 2.0];
++            assert_eq!(ToolbarAction::hit(center, true), Some(action));
++            assert_eq!(ToolbarAction::hit(center, false), None);
++            if let Some(next) = ToolbarAction::BUTTONS.get(i + 1) {
++                assert!(x + w < next.rect()[0]);
++            }
++        }
++        let [x, y, w, h] = TOOLBAR_HANDLE;
++        assert_eq!(ToolbarAction::hit([x + w / 2.0, y + h / 2.0], false), Some(ToolbarAction::Toggle));
++        for [_, y, _, h] in [REMOVE_BUTTON, CREATE_BUTTON, KEY_PREVIOUS, KEY_BACK, KEY_NEXT, key_rect(7)] {
++            assert!(y + h <= TOOLBAR[1]);
++        }
++    }
++}
