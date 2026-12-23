@@ -1,5 +1,10 @@
 # LECM 项目状态
 
+## 2026-12-23 22:25 · iOS 27 启动兼容修复
+
+- 用户实测 0.0.22/22 在 iOS 27.3.1 打开约 0.08 秒即闪退。原始系统 IPS 日志主线程 `EXC_BREAKPOINT` / `SIGTRAP`，栈顶 `___UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption_block_invoke`，经 winit `UIApplicationMain` 进入 UIKit；当前 Info.plist 无 `UIApplicationSceneManifest`，Codemagic 原 `xcode: latest` 使用 Xcode 27 系列。Apple 明确 iOS 27 对最新 SDK 构建的应用强制使用 UIScene 生命周期。崩溃在游戏/模组载入前，非服务器镜像故障。
+- 用户明确切回项目一并选择首轮快速兼容修复。Codemagic 固定 Xcode 26.6，构建前验证 iPhoneOS SDK 为 26.x，IPA 验收对已链接二进制再次检查 Mach-O SDK；保留原 0.0.22/22、包名、引擎、七模组、签名方式、资源和存档。仍只有手动构建，不自动触发或发布。暂时规避 SDK 27 的新要求，并非完成 UIScene 迁移；仍需真实 Codemagic 构建及 iPhone 首次启动复验，后续安排 UIKit/winit UIScene 正式适配。
+
 ## 2026-12-23 21:24 · 切换构建平台
 
 - GitHub Actions #43 两次未取得 macOS 构建机，主任务取消、未进入编译。用户明确叫停后不再重排本次构建。main 增加 `codemagic.yaml`，使用 Mac mini M2 手动构建原有 0.0.22 整合包，复用固定工具链、原脚本和原测试；不自动触发、不签名、不创建发行版。产物包含未签名 IPA、手机友好 ZIP、重建 ZIP 与 SHA256 校验。等待用户在 Codemagic 发起首次真实编译，未验证真机。

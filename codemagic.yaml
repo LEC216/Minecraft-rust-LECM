@@ -1,10 +1,10 @@
 workflows:
   lecm-ios-unsigned:
-    name: LECM 0.0.22 四模组整合未签名 IPA
+    name: LECM 0.0.22 iOS 27 启动兼容测试 IPA
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
-      xcode: latest
+      xcode: "26.6"
       vars:
         RUSTUP_TOOLCHAIN: "1.100.1"
     scripts:
@@ -14,6 +14,12 @@ workflows:
           export PATH="$HOME/.cargo/bin:$PATH"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iPhoneOS SDK: $sdk_version"
+          case "$sdk_version" in
+            26.*) ;;
+            *) echo "Unexpected iPhoneOS SDK: $sdk_version (UIScene migration pending)" >&2; exit 1 ;;
+          esac
           if ! command -v rustup >/dev/null; then
             curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
           fi
@@ -52,6 +58,8 @@ workflows:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = 0.0.22
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 22
           test "$(xcrun lipo -archs "$app/LECM")" = arm64
+          xcrun vtool -show-build "$app/LECM" | tee dist/LECM-linked-sdk.txt
+          grep -Eq '^[[:space:]]*sdk[[:space:]]+26([.][0-9]+)+[[:space:]]*$' dist/LECM-linked-sdk.txt
           cmp "$app/BundledMods/SHA256SUMS" iOS/BundledMods/SHA256SUMS
           (cd "$app/BundledMods" && shasum -a 256 -c SHA256SUMS)
           test "$(find "$app/BundledMods" -maxdepth 1 -name '*.hmod' -type f | wc -l | tr -d ' ')" = 7
