@@ -56,6 +56,14 @@ if [[ "${LECM_ENGINE_DIRECT_START:-0}" == 1 ]]; then
     git -C "$source" apply --check "$root/engine-probe/LECMHotbarInset.patch"
     git -C "$source" apply "$root/engine-probe/LECMHotbarInset.patch"
 fi
+git -C "$source" apply --check --whitespace=error "$root/engine-probe/LECMFoodOverlay.patch"
+git -C "$source" apply --whitespace=error "$root/engine-probe/LECMFoodOverlay.patch"
+git -C "$source" apply --check --whitespace=error "$root/engine-probe/LECTravel-after-AppleSkin.patch"
+git -C "$source" apply --whitespace=error "$root/engine-probe/LECTravel-after-AppleSkin.patch"
+git -C "$source" apply --check --whitespace=error "$root/engine-probe/LECAdmin.patch"
+git -C "$source" apply --whitespace=error "$root/engine-probe/LECAdmin.patch"
+git -C "$source" apply --check --whitespace=error "$root/engine-probe/GalaxyPhysics.patch"
+git -C "$source" apply --whitespace=error "$root/engine-probe/GalaxyPhysics.patch"
 git -C "$source" diff --check
 
 if command -v rustc >/dev/null; then

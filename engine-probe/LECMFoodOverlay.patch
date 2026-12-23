@@ -1,0 +1,473 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 2ef9c0c..111210c 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -8246,6 +8246,47 @@ impl Game<'_> {
+                 // A fresh borrow: the hook ran with all of `self`.
+                 let atlas = &self.gui.atlas;
+                 hud_layout::paint(&mut batch, atlas, &draws);
++                #[cfg(feature = "mods")]
++                if !self.pause
++                    && self.screen != Screen::Paused
++                    && let Some(overlay) = self.mods.mods.food_overlay()
++                {
++                    // Network play uses only the server's latest SetHealth.
++                    let value = match &self.remote {
++                        None => Some(inputs.saturation),
++                        Some(remote) => remote.synced_saturation(),
++                    };
++                    if let Some(value) = value {
++                        let slots = draws.iter().filter_map(|draw| match draw {
++                            hud_layout::GuiDraw::Sprite { sprite, x, y, .. }
++                                if matches!(
++                                    sprite.as_ref(),
++                                    "hud/food_empty" | "hud/food_empty_hunger"
++                                ) =>
++                            {
++                                Some((*x, *y))
++                            }
++                            _ => None,
++                        });
++                        for ((left, top), sprite) in slots.zip(overlay.sprites(value)) {
++                            for (i, pixel) in sprite.iter().enumerate() {
++                                let [a, r, g, b] = pixel.to_be_bytes();
++                                if a == 255 {
++                                    let x = left + (i % 9) as i32;
++                                    let y = top + (i / 9) as i32;
++                                    batch.fill(
++                                        atlas,
++                                        x as f32,
++                                        y as f32,
++                                        1.,
++                                        1.,
++                                        horizon_client::hud::rgba(r, g, b, a),
++                                    );
++                                }
++                            }
++                        }
++                    }
++                }
+                 bar_height = self
+                     .health_hud
+                     .left_height
+diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
+index 46baa42..f0f88db 100644
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -10348,3 +10348,10 @@ mod tests {
+         }
+     }
+ }
++
++#[cfg(feature = "mods")]
++impl Remote {
++    pub(super) fn synced_saturation(&self) -> Option<f32> {
++        self.flash_on_set_health.then_some(self.health.2)
++    }
++}
+diff --git a/crates/horizon-client/src/game/stations.rs b/crates/horizon-client/src/game/stations.rs
+index 0c2026e..e33ea53 100644
+--- a/crates/horizon-client/src/game/stations.rs
++++ b/crates/horizon-client/src/game/stations.rs
+@@ -2525,6 +2525,29 @@ impl Game<'_> {
+         // tooltip the stack hides stays hidden.
+         if !nested && !lines.is_empty() {
+             self.native_tooltip(stack, &mut lines);
++            #[cfg(feature = "mods")]
++            if display.shows("minecraft:food")
++                && self.mods.mods.food_overlay().is_some_and(|f| f.tooltip)
++            {
++                if let Some((nutrition, saturation)) =
++                    stack.effective_food(item_info.and_then(|item| item.food))
++                {
++                    if nutrition > 0 {
++                        push(
++                            &mut lines,
++                            format!("Hunger +{nutrition}"),
++                            rgba(85, 255, 85, 255),
++                        );
++                    }
++                    if saturation > 0.0 {
++                        push(
++                            &mut lines,
++                            format!("Saturation +{saturation:.1}"),
++                            rgba(217, 162, 27, 255),
++                        );
++                    }
++                }
++            }
+         }
+         lines
+     }
+diff --git a/crates/horizon-client/src/item_sync.rs b/crates/horizon-client/src/item_sync.rs
+index 2630020..7a3aafa 100644
+--- a/crates/horizon-client/src/item_sync.rs
++++ b/crates/horizon-client/src/item_sync.rs
+@@ -70,6 +70,14 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
+             continue;
+         };
+         let value = match c {
++            Component::Raw(bytes) if key == "minecraft:food" => {
++                let mut r = Reader::new(bytes);
++                Tag::compound([
++                    ("nutrition", Tag::Int(r.varint().ok()?)),
++                    ("saturation", Tag::Float(r.f32().ok()?.to_bits())),
++                    ("can_always_eat", Tag::Byte(i8::from(r.bool().ok()?))),
++                ])
++            }
+             // `ItemContainerContents`: a shulker box's items, for its tooltip.
+             Component::Raw(bytes) if *kind == component::CONTAINER => {
+                 let Some(slots) = container_tag(bytes, builtin, synced) else {
+@@ -272,6 +280,10 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
+     let mut out = Tag::compound(entries);
+     if let Tag::Compound(map) = &mut out {
+         for id in &s.removed {
++            if name(*id) == Some("minecraft:food") {
++                map.insert("!minecraft:food".into(), Tag::Compound(Default::default()));
++                continue;
++            }
+             if synced.custom_components
+                 && let Some(name) = horizon_protocol::item::custom::name(*id)
+             {
+@@ -393,6 +405,52 @@ mod tests {
+     use super::*;
+     use horizon_protocol::registry::Ids;
+ 
++    #[test]
++    fn lecm_food_component_round_trip() {
++        let mut names = vec![String::new(); 24];
++        names[23] = "minecraft:food".into();
++        let builtin = Builtin {
++            registries: [
++                (
++                    "minecraft:item".into(),
++                    Ids::from_names(vec!["minecraft:apple".into()]),
++                ),
++                (
++                    "minecraft:data_component_type".into(),
++                    Ids::from_names(names),
++                ),
++            ]
++            .into(),
++        };
++        let sync = |item| {
++            let wire =
++                crate::lan::guest::stack_to_network(|_| 0, |_, _| None, &Some(item)).unwrap();
++            from_network(&wire, &builtin, &Dynamic::default())
++        };
++        let default = Some((4, 2.4));
++        let mut stack = ItemStack::new("minecraft:apple", 1);
++        assert_eq!(sync(stack.clone()).effective_food(default), default);
++        for s in [12.8_f32, 0.5, f32::NAN, f32::INFINITY, -1.0] {
++            stack.data_mut().set_other(
++                "minecraft:food",
++                Some(Tag::compound([
++                    ("nutrition", Tag::Int(8)),
++                    ("saturation", Tag::Float(s.to_bits())),
++                ])),
++            );
++            if s.is_finite() && s >= 0.0 {
++                assert_eq!(sync(stack.clone()).effective_food(default), Some((8, s)));
++            } else {
++                assert_eq!(stack.effective_food(default), None);
++            }
++        }
++        stack.data_mut().set_other("minecraft:food", None);
++        stack
++            .data_mut()
++            .set_other("!minecraft:food", Some(Tag::Compound(Default::default())));
++        assert_eq!(sync(stack).effective_food(default), None);
++    }
++
+     #[test]
+     fn merchant_water_cost_survives_the_offer_packet() {
+         use horizon_protocol::{
+diff --git a/crates/horizon-client/src/lan/guest.rs b/crates/horizon-client/src/lan/guest.rs
+index 5dd6fd3..e77d44c 100644
+--- a/crates/horizon-client/src/lan/guest.rs
++++ b/crates/horizon-client/src/lan/guest.rs
+@@ -753,6 +753,21 @@ fn network_stack(
+         ));
+     }
+     if let Some(d) = s.data() {
++        // FoodProperties.DIRECT_STREAM_CODEC (fixed protocol component 23).
++        // Single player also crosses this connection.
++        if d.other("!minecraft:food").is_some() {
++            stack.removed.push(23);
++        } else if let Some(tag) = d.other("minecraft:food")
++            && let Some((n, saturation)) = s.effective_food(None)
++        {
++            let mut w = horizon_protocol::buf::Writer::new();
++            w.varint(n as i32);
++            w.f32(saturation);
++            w.bool(crate::save::number(tag.get("can_always_eat")).is_some_and(|v| v != 0));
++            stack
++                .added
++                .push((23, horizon_protocol::item::Component::Raw(w.data)));
++        }
+         // Unbreakable is a unit component; clients need its presence for the
+         // durability bar, tooltip and item model, including in single player.
+         if d.other("minecraft:unbreakable").is_some() {
+diff --git a/crates/horizon-items/src/item_data.rs b/crates/horizon-items/src/item_data.rs
+index f0bbe21..a1ba8fe 100644
+--- a/crates/horizon-items/src/item_data.rs
++++ b/crates/horizon-items/src/item_data.rs
+@@ -234,6 +234,34 @@ impl StackData {
+ }
+ 
+ impl ItemStack {
++    /// Resolve the component patch before consulting the prototype. Saturation
++    /// is already in points. Never fall back for a malformed override.
++    pub fn effective_food(&self, default: Option<(u32, f32)>) -> Option<(u32, f32)> {
++        let data = self.data();
++        if data.is_some_and(|d| d.other("!minecraft:food").is_some()) {
++            return None;
++        }
++        let (n, s) = match data.and_then(|d| d.other("minecraft:food")) {
++            None => default?,
++            Some(tag) => {
++                let n = match tag.get("nutrition")? {
++                    Tag::Int(v) => *v,
++                    Tag::Byte(v) => i32::from(*v),
++                    Tag::Short(v) => i32::from(*v),
++                    _ => return None,
++                };
++                let s = match tag.get("saturation") {
++                    Some(Tag::Float(v)) => f32::from_bits(*v),
++                    Some(Tag::Double(v)) => f64::from_bits(*v) as f32,
++                    None => 0.0,
++                    _ => return None,
++                };
++                (u32::try_from(n).ok()?, s)
++            }
++        };
++        (n <= i32::MAX as u32 && s.is_finite() && s >= 0.).then_some((n, s))
++    }
++
+     pub fn new(item: &str, count: u32) -> Self {
+         Self {
+             item: Arc::from(item),
+diff --git a/crates/horizon-mod-sdk/src/lib.rs b/crates/horizon-mod-sdk/src/lib.rs
+index 1e71200..a21d413 100644
+--- a/crates/horizon-mod-sdk/src/lib.rs
++++ b/crates/horizon-mod-sdk/src/lib.rs
+@@ -40,7 +40,7 @@ wit_bindgen::generate!({
+ pub use exports::horizon::mods::events::{Guest as __Guest, Registration};
+ pub use exports::horizon::mods::ui_events::Guest as __UiEventsGuest;
+ pub use horizon::mods::{
+-    browser, chat, command, game, hud, input, log, recipes, render, storage, ui,
++    browser, chat, command, food_overlay, game, hud, input, log, recipes, render, storage, ui,
+ };
+ 
+ /// The game's calls into a mod. Only the hooks [`Registration`] asks for
+diff --git a/crates/horizon-mod-sdk/wit/horizon.wit b/crates/horizon-mod-sdk/wit/horizon.wit
+index 78ceb70..54b769e 100644
+--- a/crates/horizon-mod-sdk/wit/horizon.wit
++++ b/crates/horizon-mod-sdk/wit/horizon.wit
+@@ -812,6 +812,7 @@ world horizon-server-mod {
+ /// this world. Mods built for `horizon-mod` alone (no `ui-events` export)
+ /// still load and simply hear nothing of their widgets.
+ world horizon-ui-mod {
++    import food-overlay;
+     include horizon-mod;
+     import ui;
+     import render;
+@@ -838,3 +839,14 @@ world recipes-host {
+     import recipes;
+     import browser;
+ }
++
++/// Client-only retained decoration. No stack or player data leaves the host.
++interface food-overlay {
++    /// Four row-major 9x9 ARGB frames, or empty to hide. Only opaque
++    /// pixels and transparent pixels are supported. Labels use host text.
++    configure: func(frames: list<u32>, tooltip: bool);
++}
++
++world food-host {
++    import food-overlay;
++}
+diff --git a/crates/horizon-mods/src/api_level.rs b/crates/horizon-mods/src/api_level.rs
+index 045a934..e1a065e 100644
+--- a/crates/horizon-mods/src/api_level.rs
++++ b/crates/horizon-mods/src/api_level.rs
+@@ -7,13 +7,13 @@
+ //! version's level so the launcher can tell before it installs.
+ 
+ /// The newest level this Horizon serves.
+-pub const LEVEL: u32 = 7;
++pub const LEVEL: u32 = 8;
+ 
+ /// Every function the game offers mods, as `interface.function`, with its
+ /// level. Level 0 is the contract of Horizon 0.2.67 to 0.2.69. A new
+ /// function takes the next level and raises [`LEVEL`] (the `api_reference`
+ /// test fails until it is listed here).
+-pub const FUNCTIONS: [(&str, u32); 46] = [
++pub const FUNCTIONS: [(&str, u32); 47] = [
+     ("log.write", 0),
+     ("game.get-player", 0),
+     ("game.get-clock", 0),
+@@ -60,6 +60,7 @@ pub const FUNCTIONS: [(&str, u32); 46] = [
+     ("recipes.place", 6),
+     ("recipes.give", 6),
+     ("render.set-far-terrain", 7),
++    ("food-overlay.configure", 8),
+ ];
+ 
+ /// What the game's program carries so the launcher can read its level
+diff --git a/crates/horizon-mods/src/manifest.rs b/crates/horizon-mods/src/manifest.rs
+index a5faf1a..287cb9b 100644
+--- a/crates/horizon-mods/src/manifest.rs
++++ b/crates/horizon-mods/src/manifest.rs
+@@ -103,9 +103,10 @@ pub enum Capability {
+     /// The recipes and items the game knows, for recipe viewers
+     /// (interface `recipes`).
+     Recipes,
++    FoodOverlay,
+ }
+ impl Capability {
+-    pub const ALL: [Capability; 12] = [
++    pub const ALL: [Capability; 13] = [
+         Capability::GameRead,
+         Capability::Chat,
+         Capability::Hud,
+@@ -118,6 +119,7 @@ impl Capability {
+         Capability::Players,
+         Capability::World,
+         Capability::Recipes,
++        Capability::FoodOverlay,
+     ];
+     /// Whether a server mod may have it: the others act on a local player.
+     pub fn on_server(self) -> bool {
+@@ -141,6 +143,7 @@ impl Capability {
+             Capability::Players => "players",
+             Capability::World => "world",
+             Capability::Recipes => "recipes",
++            Capability::FoodOverlay => "food-overlay",
+         }
+     }
+     /// May change in any release: a mod uses it only with
+@@ -148,7 +151,11 @@ impl Capability {
+     pub fn is_experimental(self) -> bool {
+         matches!(
+             self,
+-            Capability::Ui | Capability::Render | Capability::Input | Capability::Recipes
++            Capability::Ui
++                | Capability::Render
++                | Capability::Input
++                | Capability::Recipes
++                | Capability::FoodOverlay
+         )
+     }
+     /// What the player reads before turning the mod on: "May <this>".
+@@ -169,6 +176,7 @@ impl Capability {
+             }
+             Capability::Players => "see who is on the server and message them",
+             Capability::World => "read and change the world's blocks",
++            Capability::FoodOverlay => "decorate the hunger bar and food tooltips",
+             Capability::Recipes => {
+                 "read the game's recipes and items and which recipes you know, place recipes in your crafting grid and, in creative mode, give you items"
+             }
+@@ -213,6 +221,7 @@ impl fmt::Display for Capability {
+             Capability::Players => "players",
+             Capability::World => "world",
+             Capability::Recipes => "recipes",
++            Capability::FoodOverlay => "food-overlay",
+         };
+         f.write_str(name)
+     }
+diff --git a/crates/horizon-mods/src/runtime.rs b/crates/horizon-mods/src/runtime.rs
+index cff4472..7d33ea3 100644
+--- a/crates/horizon-mods/src/runtime.rs
++++ b/crates/horizon-mods/src/runtime.rs
+@@ -414,6 +414,7 @@ struct State {
+     zoom: Option<ModZoom>,
+     /// Capability `render`'s minimap, when the mod shows one.
+     minimap: Option<ModMinimap>,
++    food_overlay: FoodOverlay,
+     /// Capability `render`'s far terrain, when the mod draws one.
+     far_terrain: Option<ModFarTerrain>,
+     input: InputState,
+@@ -544,6 +545,8 @@ impl Mods {
+                 .map_err(|e| e.to_string())?;
+             UiHost::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
+                 .map_err(|e| e.to_string())?;
++            food_bindings::FoodHost::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
++                .map_err(|e| e.to_string())?;
+             RenderHost::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
+                 .map_err(|e| e.to_string())?;
+             RecipesHost::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
+@@ -618,6 +621,7 @@ impl Mods {
+             corner: None,
+             zoom: None,
+             minimap: None,
++            food_overlay: FoodOverlay::default(),
+             far_terrain: None,
+             input: InputState::default(),
+             browser: BrowserState::default(),
+@@ -1167,6 +1171,12 @@ impl Mods {
+             .filter_map(|e| e.run.as_ref()?.store.data().zoom)
+             .max_by(|a, b| a.factor.total_cmp(&b.factor))
+     }
++    pub fn food_overlay(&self) -> Option<&FoodOverlay> {
++        self.entries
++            .iter()
++            .filter_map(|e| Some(&e.run.as_ref()?.store.data().food_overlay))
++            .find(|f| f.tooltip || !f.frames.is_empty())
++    }
+     /// The minimap the first running mod shows (capability `render`).
+     pub fn minimap(&self) -> Option<ModMinimap> {
+         self.entries
+@@ -1969,3 +1979,52 @@ fn storage_key_ok(key: &str) -> bool {
+             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b));
+     chars_ok && key != "." && key != ".."
+ }
++
++mod food_bindings {
++    wasmtime::component::bindgen!({
++        path: "../horizon-mod-sdk/wit",
++        world: "food-host",
++    });
++}
++
++#[derive(Default)]
++pub struct FoodOverlay {
++    pub frames: Vec<u32>,
++    pub tooltip: bool,
++}
++
++impl FoodOverlay {
++    pub fn sprites(&self, saturation: f32) -> impl Iterator<Item = &[u32]> {
++        let count = if saturation.is_finite() {
++            saturation.clamp(0.0, 20.0) / 2.0
++        } else {
++            0.0
++        };
++        (0..count.ceil() as usize).filter_map(move |i| {
++            let share = count - i as f32;
++            let frame = if share >= 1.0 {
++                3
++            } else if share > 0.5 {
++                2
++            } else if share > 0.25 {
++                1
++            } else {
++                0
++            };
++            self.frames.get(frame * 81..frame * 81 + 81)
++        })
++    }
++}
++
++impl food_bindings::horizon::mods::food_overlay::Host for State {
++    fn configure(&mut self, frames: Vec<u32>, tooltip: bool) {
++        self.food_overlay = FoodOverlay {
++            frames: if frames.len() == 324 {
++                frames
++            } else {
++                Vec::new()
++            },
++            tooltip,
++        };
++    }
++}

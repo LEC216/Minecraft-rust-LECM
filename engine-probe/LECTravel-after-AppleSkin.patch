@@ -1,0 +1,1856 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 111210c..7a7e884 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -310,4 +310,6 @@ mod totem;
+ mod trading;
+ mod transient_blocks;
++#[cfg(feature = "mods")]
++mod travel;
+ mod trial_spawner;
+ mod trial_visuals;
+@@ -2647,4 +2649,6 @@ struct Game<'a> {
+     /// Horizon mods (`game/mods.rs`), none running unless turned on.
+     mods: mods::ModsState,
++    #[cfg(feature = "mods")]
++    travel: travel::Travel,
+     /// Every item and recipe, for mods (`game/native_recipes.rs`), made once.
+     recipe_tables: native_recipes::RecipeTables,
+@@ -6897,4 +6901,8 @@ impl Game<'_> {
+         self.native_tick();
+         self.tick_server_mods();
++        #[cfg(feature = "mods")]
++        if running {
++            self.travel_step();
++        }
+         let camera_eye = self.camera_eye_height();
+         let stick = self.pad_move();
+@@ -8146,4 +8154,6 @@ impl Game<'_> {
+             horizon_client::hud::inset_overlay(&mut batch, margins, |b| self.draw_extras(b));
+             self.draw_mod_shapes(&mut batch);
++            #[cfg(feature = "mods")]
++            self.travel_draw(&mut batch);
+         }
+         if show_hud {
+@@ -11633,4 +11643,8 @@ impl Game<'_> {
+         let dim = Dim::from_id(&level.dimension);
+         self.level_shapes = shapes;
++        #[cfg(feature = "mods")]
++        {
++            self.travel = Default::default();
++        }
+         self.world_root = save_root.clone();
+         // The world's packs over the game's biomes (`Biomes::with_packs`),
+@@ -12086,4 +12100,8 @@ impl Game<'_> {
+     }
+     fn finish_close_world(&mut self) -> Result<()> {
++        #[cfg(feature = "mods")]
++        {
++            self.travel = Default::default();
++        }
+         self.ambience.clear(&mut self.audio);
+         // updateLevelInEngines(null): every sound stops; the music manager
+@@ -15536,4 +15554,16 @@ impl Game<'_> {
+             // key.advancements.
+             KeyCode::KeyL if self.screen == Screen::Playing => {
++                // mod_key already queued this physical press. Keep the native
++                // screen closed until the guest consumes its death shortcut.
++                #[cfg(feature = "mods")]
++                if self.mods.mods.travel_owner().is_some_and(|i| {
++                    self.mods
++                        .mods
++                        .keys_of(i)
++                        .iter()
++                        .any(|k| k.name == "death_point" && k.key == "key.keyboard.l")
++                }) {
++                    return Ok(());
++                }
+                 self.open_advancements(false);
+                 // Opened from the keybinds, like the inventory: vanilla releases
+@@ -15665,4 +15695,11 @@ impl Game<'_> {
+             return Ok(());
+         }
++        #[cfg(feature = "mods")]
++        if pressed && button == MouseButton::Left && !self.captured {
++            let (w, h) = self.gui_size();
++            if self.travel_hit(self.cursor.0, self.cursor.1, w, h) {
++                return Ok(());
++            }
++        }
+         // A mod's claimed item takes the use button (capability `input`).
+         if self.sandbox_mod_use(button, pressed) {
+@@ -16334,4 +16371,17 @@ impl Game<'_> {
+                 return;
+             }
++            #[cfg(feature = "mods")]
++            if touch.phase == TouchPhase::Started {
++                let batch = HudBatch::new([size.width, size.height]);
++                if self.travel_hit(
++                    touch.location.x as f32 / batch.scale,
++                    touch.location.y as f32 / batch.scale,
++                    batch.width,
++                    batch.height,
++                ) {
++                    self.pad.touch.ignore(touch.id);
++                    return;
++                }
++            }
+             match self.android_aux_touch(touch, event_loop, id) {
+                 Ok(true) => return,
+@@ -18389,4 +18439,6 @@ impl<'a> Game<'a> {
+             extras: Default::default(),
+             mods: Default::default(),
++            #[cfg(feature = "mods")]
++            travel: Default::default(),
+             recipe_tables: Default::default(),
+             panel: Default::default(),
+diff --git a/crates/horizon-client/src/game/chat.rs b/crates/horizon-client/src/game/chat.rs
+index 3adcadc..11c5d08 100644
+--- a/crates/horizon-client/src/game/chat.rs
++++ b/crates/horizon-client/src/game/chat.rs
+@@ -626,4 +626,12 @@ impl Game<'_> {
+             .as_ref()
+             .map_or_else(String::new, |s| s.value().to_owned());
++        #[cfg(feature = "mods")]
++        if self.travel_naming() {
++            self.travel_name("取消");
++            self.ui.chat_draft = None;
++        } else {
++            self.keep_chat_draft(&text, reason);
++        }
++        #[cfg(not(feature = "mods"))]
+         self.keep_chat_draft(&text, reason);
+         self.ui.chat_draft_shown = false;
+@@ -811,4 +819,10 @@ impl Game<'_> {
+             }
+             ChatAction::Submit(message) => {
++                #[cfg(feature = "mods")]
++                if self.travel_naming() {
++                    self.travel_name(&message);
++                    self.close_chat(ChatExit::Done);
++                    return;
++                }
+                 // InBedChatScreen sends without closing (`closeOnSubmit` is
+                 // false): the box empties and the screen stays.
+diff --git a/crates/horizon-client/src/game/commands.rs b/crates/horizon-client/src/game/commands.rs
+index 365548e..91bd319 100644
+--- a/crates/horizon-client/src/game/commands.rs
++++ b/crates/horizon-client/src/game/commands.rs
+@@ -1352,5 +1352,5 @@ impl Game<'_> {
+         Ok(targets.len() as i32)
+     }
+-    fn teleport_to(&mut self, t: Target, pos: [f64; 3], rotation: Option<[f32; 2]>) {
++    pub(super) fn teleport_to(&mut self, t: Target, pos: [f64; 3], rotation: Option<[f32; 2]>) {
+         // An entity in another level is teleported in the level that holds it.
+         let _ = self.in_target_level(t, |g| g.teleport_to_in_level(t, pos, rotation));
+@@ -1469,5 +1469,5 @@ impl Game<'_> {
+     /// Teleport the local player into the command source's dimension. Unlike
+     /// portal travel, `/tp` keeps the coordinates given by the command.
+-    fn teleport_player_to_dimension(
++    pub(super) fn teleport_player_to_dimension(
+         &mut self,
+         dimension: Dim,
+diff --git a/crates/horizon-client/src/game/lan_actions.rs b/crates/horizon-client/src/game/lan_actions.rs
+index 141c18c..4a136c5 100644
+--- a/crates/horizon-client/src/game/lan_actions.rs
++++ b/crates/horizon-client/src/game/lan_actions.rs
+@@ -2091,4 +2091,11 @@ impl Game<'_> {
+             }
+             S::ChatCommand(c) => self.guest_chat_command(host, conn, &c.command),
++            #[cfg(feature = "mods")]
++            S::CustomPayload(p) if p.channel == "lecteleport:v1" => {
++                let g = &host.hub.guests[gi];
++                if g.placed && !g.dead {
++                    self.travel_receive(conn, g.uuid, &p.data)
++                }
++            }
+             S::CustomPayload(p) if p.channel == horizon_protocol::quiet::CHANNEL => {
+                 self.guest_quiet_commands(host, conn, &p.data)
+diff --git a/crates/horizon-client/src/game/mods.rs b/crates/horizon-client/src/game/mods.rs
+index d274b2c..5463de5 100644
+--- a/crates/horizon-client/src/game/mods.rs
++++ b/crates/horizon-client/src/game/mods.rs
+@@ -707,4 +707,5 @@ impl Game<'_> {
+         self.mods.mods.set_snapshot(snapshot);
+         self.mods.mods.tick(self.ticks);
++        self.travel_shortcuts();
+         self.show_mod_output();
+     }
+@@ -974,4 +975,8 @@ impl Game<'_> {
+     /// it (Key Binds: Escape binds none).
+     pub(super) fn mod_screen_key(&mut self, key: KeyCode) -> bool {
++        if self.travel_menu() && matches!(key, KeyCode::KeyH | KeyCode::Escape) {
++            self.close_mod_screen(true);
++            return true;
++        }
+         if self
+             .mods
+@@ -1041,4 +1046,5 @@ impl Game<'_> {
+     /// it covered for a mod's own. `tell` is Esc/Done, heard as `closed`.
+     pub(super) fn close_mod_screen(&mut self, tell: bool) {
++        self.travel_closed();
+         let Some(ms) = self.mods.screen.take() else {
+             return;
+@@ -1060,4 +1066,8 @@ impl Game<'_> {
+     /// down the middle, a Done button, Esc to leave (vanilla's menus).
+     pub(super) fn draw_mod_screen(&mut self, batch: &mut HudBatch) {
++        if self.travel_menu() {
++            self.travel_draw(batch);
++            return;
++        }
+         let Some(ms) = self.mods.screen.as_mut() else {
+             // The screen was dropped while it was up: back to the world,
+@@ -1222,4 +1232,11 @@ impl Game<'_> {
+     /// `ui-events::select`.
+     pub(super) fn mod_screen_click(&mut self, button: MouseButton) {
++        if self.travel_menu() {
++            let (w, h) = self.gui_size();
++            if button == MouseButton::Left {
++                self.travel_hit(self.cursor.0, self.cursor.1, w, h);
++            }
++            return;
++        }
+         // Key Binds: a mouse button pressed while waiting binds it.
+         if self
+diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
+index f0f88db..4149e95 100644
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -931,4 +931,8 @@ impl Game<'_> {
+                 };
+             });
++        #[cfg(feature = "mods")]
++        {
++            self.travel = Default::default();
++        }
+         self.remote = Some(Remote {
+             session,
+@@ -1071,4 +1075,8 @@ impl Game<'_> {
+         // A world is leaving either way: its icon attempt goes with it.
+         self.world_icon = None;
++        #[cfg(feature = "mods")]
++        {
++            self.travel = Default::default();
++        }
+         if let Some(mut r) = self.remote.take() {
+             r.session.disconnect();
+@@ -2883,4 +2891,6 @@ impl Game<'_> {
+             C::Ping(p) => self.send(S::Pong(p)),
+             // A native mod's server half to its client half.
++            #[cfg(feature = "mods")]
++            C::CustomPayload(p) if p.channel == "lecteleport:v1" => self.travel_packet(&p.data),
+             C::CustomPayload(p) if p.channel == horizon_protocol::mod_net::CHANNEL => {
+                 self.remote_native_net(&p.data);
+diff --git a/crates/horizon-client/src/game/travel.rs b/crates/horizon-client/src/game/travel.rs
+new file mode 100644
+index 0000000..c602dd7
+--- /dev/null
++++ b/crates/horizon-client/src/game/travel.rs
+@@ -0,0 +1,410 @@
++//! LEC 一键传送. Only the world owner runs Service, even for a loopback client.
++mod service;
++use super::{Dim, Game, Screen, commands::Target, server_travel::LevelTeleport};
++use horizon_client::{
++    hud::{HudBatch, rgba},
++    text::Text,
++};
++use horizon_protocol::packets::{
++    configuration::CustomPayload,
++    play::{Clientbound, Serverbound},
++};
++use service::*;
++use std::collections::HashMap;
++
++#[derive(Default)]
++pub(super) struct Travel {
++    server: Server,
++    client: Client,
++}
++include!("travel/layout.rs");
++fn payload(data: Vec<u8>) -> CustomPayload {
++    CustomPayload {
++        channel: CHANNEL.into(),
++        data,
++    }
++}
++fn death(last: &Option<(String, [i32; 3])>) -> Option<Place> {
++    last.as_ref()
++        .map(|(d, [x, y, z])| Place(d.clone(), [*x as f64 + 0.5, *y as f64, *z as f64 + 0.5]))
++}
++impl Game<'_> {
++    pub(super) fn travel_receive(&mut self, conn: u32, id: u128, data: &[u8]) {
++        if self.remote.is_none() && self.mods.mods.travel_policy().is_some() {
++            self.travel.server.receive(id, Some(conn), data);
++        }
++    }
++    fn travel_online(&self) -> Online {
++        let mut p = HashMap::new();
++        if self.options.execution_role.is_client()
++            && self.remote.is_none()
++            && let Some(pl) = &self.player
++            && pl.health.health() > 0.0
++        {
++            let v = pl.position;
++            p.insert(
++                self.player_uuid(),
++                Player {
++                    conn: None,
++                    name: super::chat::PLAYER_NAME.into(),
++                    pos: Place(self.dim.id().into(), [v.x, v.y, v.z]),
++                    death: death(&self.level.last_death),
++                },
++            );
++        }
++        if let Some(host) = &self.lan {
++            for g in &host.hub.guests {
++                if !g.placed || g.dead || g.health <= 0.0 {
++                    continue;
++                }
++                p.insert(
++                    g.uuid,
++                    Player {
++                        conn: Some(g.conn),
++                        name: g.name.clone(),
++                        pos: Place(g.dimension.clone(), g.position),
++                        death: death(&g.last_death),
++                    },
++                );
++            }
++        }
++        p.retain(|_, v| v.pos.valid());
++        p
++    }
++    fn travel_move(&mut self, conn: Conn, to: &Place) -> bool {
++        if !to.valid() {
++            return false;
++        }
++        let dim = Dim::from_id(&to.0);
++        if dim != self.dim && self.levels.parked_world(dim).is_none() {
++            return false;
++        }
++        if let Some(conn) = conn {
++            if self.server_trips.iter().any(|t| t.is(conn))
++                || self.level_teleports.iter().any(|t| t.conn == conn)
++            {
++                return false;
++            }
++            let Some(mut host) = self.lan.take() else {
++                return false;
++            };
++            let ok = if let Some(i) = host
++                .hub
++                .guests
++                .iter()
++                .position(|g| g.conn == conn && g.placed && !g.dead)
++            {
++                if host.hub.guests[i].dimension == to.0 {
++                    host.hub.guests[i].motion = None;
++                    host.hub.teleport(i, Some(to.1));
++                } else {
++                    self.level_teleports.push(LevelTeleport {
++                        conn,
++                        dim,
++                        at: to.1,
++                        rotation: None,
++                    });
++                    self.run_level_teleports(&mut host);
++                }
++                let g = &host.hub.guests[i];
++                g.dimension == to.0 && g.position == to.1
++            } else {
++                false
++            };
++            self.lan = Some(host);
++            ok
++        } else if self.player.is_none() || self.remote.is_some() {
++            false
++        } else if dim == self.dim {
++            self.teleport_to(Target::Player, to.1, None);
++            true
++        } else {
++            self.teleport_player_to_dimension(dim, to.1, None).is_ok()
++        }
++    }
++    pub(super) fn travel_step(&mut self) {
++        let Some(policy) = self.mods.mods.travel_policy() else {
++            self.travel.server = Server::default();
++            return;
++        };
++        if self.remote.is_some() {
++            return;
++        }
++        let mut server = std::mem::take(&mut self.travel.server);
++        let online = self.travel_online();
++        let root = self.world_root.clone();
++        server.step(&online, &root, policy, |id, to| {
++            self.travel_move(online[&id].conn, to)
++        });
++        for (id, r) in server.out.drain(..) {
++            let Some(p) = online.get(&id) else { continue };
++            if let Some(conn) = p.conn {
++                if let Some(g) = self.lan.as_ref().and_then(|h| h.hub.guest(conn))
++                    && g.uuid == id
++                    && let Ok(data) = serde_json::to_vec(&r)
++                    && data.len() <= 8192
++                {
++                    g.send(&Clientbound::CustomPayload(payload(data)))
++                }
++            } else {
++                self.travel_reply(r)
++            }
++        }
++        self.travel.server = server;
++    }
++    pub(super) fn travel_packet(&mut self, data: &[u8]) {
++        if self.remote.is_some()
++            && data.len() <= 8192
++            && let Ok(reply) = serde_json::from_slice(data)
++        {
++            self.travel_reply(reply)
++        }
++    }
++    fn travel_note(&mut self, s: &str) {
++        self.system_message(Text::literal(format!(
++            "[传送] {}",
++            s.chars()
++                .filter(|c| !c.is_control() && *c != '§')
++                .take(100)
++                .collect::<String>()
++        )))
++    }
++    fn travel_reply(&mut self, r: Reply) {
++        if self.mods.mods.travel_owner().is_none() {
++            return;
++        }
++        if matches!(r, Reply::Hello(_)) {
++            if self.travel_menu() {
++                self.close_mod_screen(true);
++            }
++            if self.travel_naming() && self.screen == Screen::Chat {
++                self.ui.chat_screen = None;
++                self.close_chat(super::chat::ChatExit::Done);
++            }
++        }
++        let c = &mut self.travel.client;
++        match r {
++            Reply::Hello(k) => {
++                *c = Client {
++                    session: Some(k),
++                    ..Default::default()
++                };
++                self.travel_note("H 传送菜单 · J 回家 · K 设家 · L 死亡点")
++            }
++            Reply::Note(s) => self.travel_note(&s),
++            Reply::Prompt(token, name) => c.prompt = Some((token, clean(&name))),
++            Reply::Clear(t) => {
++                if c.prompt.as_ref().is_some_and(|v| v.0 == t) {
++                    c.prompt = None
++                }
++            }
++            Reply::Points(rows) => {
++                c.points = rows
++                    .into_iter()
++                    .take(30)
++                    .map(|(a, b)| {
++                        (
++                            clean(&a),
++                            b.chars()
++                                .filter(|x| !x.is_control() && *x != '§')
++                                .take(48)
++                                .collect(),
++                        )
++                    })
++                    .collect();
++                if !c.friends {
++                    c.page = c.page.min(c.points.len().saturating_sub(1) / 6)
++                }
++            }
++            Reply::Friends(page, more, rows) => {
++                if c.friends && page as usize == c.page {
++                    c.more = more;
++                    c.players = rows
++                        .into_iter()
++                        .take(6)
++                        .map(|(id, n)| (id, clean(&n)))
++                        .collect()
++                }
++            }
++            Reply::Naming(false) => {
++                if c.naming && self.screen == Screen::Chat {
++                    self.close_chat(super::chat::ChatExit::Done)
++                }
++                self.travel.client.naming = false
++            }
++            // A network message never arms chat capture. Only a local click does.
++            Reply::Naming(true) => {}
++        }
++    }
++    fn travel_send(&mut self, action: Action) {
++        if self.mods.mods.travel_owner().is_none() {
++            return;
++        }
++        let c = &mut self.travel.client;
++        let Some(session) = c.session else {
++            self.travel_note("服务器未启用一键传送");
++            return;
++        };
++        c.seq = c.seq.saturating_add(1);
++        let Ok(data) = serde_json::to_vec(&Request {
++            session,
++            seq: c.seq,
++            action,
++        }) else {
++            return;
++        };
++        if data.len() > 512 {
++            return;
++        }
++        if self.remote.is_some() {
++            self.send(Serverbound::CustomPayload(payload(data)))
++        } else {
++            let id = self.player_uuid();
++            self.travel.server.receive(id, None, &data);
++        }
++    }
++    pub(super) fn travel_name(&mut self, text: &str) -> bool {
++        if !std::mem::take(&mut self.travel.client.naming) {
++            return false;
++        }
++        self.travel_send(if text.trim() == "取消" {
++            Action::Cancel
++        } else {
++            Action::Name(clean(text))
++        });
++        true
++    }
++    pub(super) fn travel_naming(&self) -> bool {
++        self.travel.client.naming
++    }
++    pub(super) fn travel_menu(&self) -> bool {
++        self.travel.client.menu && self.screen == Screen::Mod
++    }
++    pub(super) fn travel_closed(&mut self) {
++        self.travel.client.menu = false
++    }
++    pub(super) fn travel_shortcuts(&mut self) {
++        if self.travel.client.naming {
++            self.travel.client.timeout = self.travel.client.timeout.saturating_sub(1);
++            if self.travel.client.timeout == 0 {
++                self.travel_name("取消");
++                if self.screen == Screen::Chat {
++                    self.ui.chat_screen = None;
++                    self.close_chat(super::chat::ChatExit::Done);
++                }
++                self.travel_note("起名已超时");
++            }
++        }
++        if let Some(i) = self.mods.mods.travel_shortcut()
++            && self.travel_playing()
++        {
++            self.travel_choose(match i {
++                0 => Button::Menu,
++                1 => Button::Send(Action::Home),
++                2 => Button::Send(Action::Set),
++                _ => Button::Send(Action::Death),
++            })
++        }
++    }
++    fn travel_playing(&self) -> bool {
++        self.screen == Screen::Playing
++            && self.title.is_none()
++            && self.player.is_some()
++            && !self.dialog_open()
++            && self.mods.mods.travel_owner().is_some()
++    }
++    fn travel_choose(&mut self, b: Button) {
++        match b {
++            Button::Menu => {
++                if let Some(i) = self.mods.mods.travel_owner() {
++                    self.open_mod_screen(i, false);
++                    self.travel.client.menu = true;
++                    self.travel_choose(Button::Tab(false, 0));
++                }
++            }
++            Button::Tab(f, n) => {
++                let c = &mut self.travel.client;
++                c.friends = f;
++                c.page = n;
++                c.players.clear();
++                c.more = false;
++                self.travel_send(if f {
++                    Action::Friends(n as u16)
++                } else {
++                    Action::Points
++                })
++            }
++            Button::Close => self.close_mod_screen(true),
++            Button::Send(a) => {
++                if self.travel_menu() && !matches!(a, Action::Delete(_)) {
++                    self.close_mod_screen(true)
++                }
++                match a {
++                    Action::Begin => {
++                        if self.travel.client.session.is_some() {
++                            self.travel.client.naming = true;
++                            self.travel.client.timeout = 1200;
++                            self.travel_note("打开聊天输入名称，或点自动编号 / 取消起名")
++                        }
++                    }
++                    Action::Answer(..) => self.travel.client.prompt = None,
++                    Action::Name(_) | Action::Cancel => self.travel.client.naming = false,
++                    _ => {}
++                }
++                self.travel_send(a)
++            }
++        }
++    }
++    pub(super) fn travel_hit(&mut self, x: f32, y: f32, w: f32, h: f32) -> bool {
++        let menu = self.travel_menu();
++        if !menu && (!self.travel_playing() || self.ui.hide_gui) {
++            return false;
++        }
++        for b in self.travel.client.buttons(w, h) {
++            if b.contains(x, y) {
++                self.travel_choose(b.action);
++                return true;
++            }
++        }
++        menu
++    }
++    pub(super) fn travel_draw(&self, b: &mut HudBatch) {
++        if !self.travel_menu() && (!self.travel_playing() || self.ui.hide_gui) {
++            return;
++        }
++        let a = &self.gui.atlas;
++        let c = &self.travel.client;
++        if self.travel_menu() {
++            b.fill(a, 0., 0., b.width, b.height, rgba(10, 13, 24, 190));
++        }
++        for v in c.buttons(b.width, b.height) {
++            let [x, y, w, h] = v.rect;
++            let [r, g, bl] = v.color;
++            b.fill(a, x, y, w, h, rgba(r, g, bl, 221));
++            let mut label = v.text;
++            while !label.is_empty() && HudBatch::text_width(a, &label) > w - 4. {
++                label.pop();
++            }
++            b.text(
++                a,
++                &label,
++                x + (w - HudBatch::text_width(a, &label)) / 2.,
++                y + (h - 9.) / 2.,
++                u32::MAX,
++                true,
++            );
++        }
++        if !c.menu
++            && let Some((_, name)) = &c.prompt
++        {
++            b.text(
++                a,
++                &format!("{name} 想传送到你身边"),
++                4.,
++                107.,
++                u32::MAX,
++                true,
++            );
++        }
++    }
++}
+diff --git a/crates/horizon-client/src/game/travel/layout.rs b/crates/horizon-client/src/game/travel/layout.rs
+new file mode 100644
+index 0000000..6488723
+--- /dev/null
++++ b/crates/horizon-client/src/game/travel/layout.rs
+@@ -0,0 +1,239 @@
++#[derive(Default)]
++struct Client {
++    session: Option<u64>,
++    seq: u64,
++    menu: bool,
++    friends: bool,
++    page: usize,
++    more: bool,
++    points: Vec<(String, String)>,
++    players: Vec<(u64, String)>,
++    prompt: Option<(u64, String)>,
++    naming: bool,
++    timeout: u16,
++}
++enum Button {
++    Menu,
++    Close,
++    Tab(bool, usize),
++    Send(Action),
++}
++struct Hit {
++    rect: [f32; 4],
++    text: String,
++    action: Button,
++    color: [u8; 3],
++}
++impl Hit {
++    fn contains(&self, x: f32, y: f32) -> bool {
++        let [l, t, w, h] = self.rect;
++        x >= l && x < l + w && y >= t && y < t + h
++    }
++}
++impl Client {
++    fn buttons(&self, w: f32, h: f32) -> Vec<Hit> {
++        use Action::*;
++        use Button::*;
++        let mut out = Vec::new();
++        let mut add = |rect, text: &str, action, color| {
++            out.push(Hit {
++                rect,
++                text: text.into(),
++                action,
++                color,
++            })
++        };
++        let (green, blue, purple, red, brown, gray) = (
++            [46, 125, 50],
++            [21, 101, 192],
++            [106, 27, 154],
++            [183, 28, 28],
++            [78, 52, 46],
++            [58, 67, 84],
++        );
++        if !self.menu {
++            let step = ((w - 4.) / 4.).min(48.);
++            for (i, (label, a, col)) in [
++                ("回家", Send(Home), green),
++                ("设家", Send(Set), blue),
++                ("传送", Menu, purple),
++                ("死亡点", Send(Death), brown),
++            ]
++            .into_iter()
++            .enumerate()
++            {
++                add([4. + i as f32 * step, 42., step - 4., 18.], label, a, col)
++            }
++            if let Some((t, _)) = &self.prompt {
++                add([4., 86., 44., 18.], "接受", Send(Answer(*t, true)), green);
++                add([52., 86., 44., 18.], "拒绝", Send(Answer(*t, false)), red)
++            }
++            if self.naming {
++                add(
++                    [4., 122., 64., 18.],
++                    "自动编号",
++                    Send(Name(String::new())),
++                    blue,
++                );
++                add([72., 122., 64., 18.], "取消起名", Send(Cancel), red)
++            }
++            return out;
++        }
++        let width = (w - 12.).min(312.);
++        let l = (w - width) / 2.;
++        let dy = ((h - 6.) / 11.).min(23.);
++        let y = (h - dy * 11.) / 2.;
++        let half = |i: f32, j: f32| {
++            [
++                l + j * (width + 3.) / 2.,
++                y + i * dy,
++                (width - 3.) / 2.,
++                dy - 2.,
++            ]
++        };
++        if let Some((token, who)) = &self.prompt {
++            add(
++                half(0., 0.),
++                &format!("接受 {who}"),
++                Send(Answer(*token, true)),
++                green,
++            );
++            add(half(0., 1.), "拒绝", Send(Answer(*token, false)), red);
++        } else if self.naming {
++            add(half(0., 0.), "自动编号", Send(Name(String::new())), blue);
++            add(half(0., 1.), "取消起名", Send(Cancel), red);
++        } else {
++            add(half(0., 0.), "回家", Send(Home), green);
++            add(half(0., 1.), "设家", Send(Set), blue);
++        }
++        add(half(1., 0.), "死亡点返回", Send(Death), brown);
++        add(half(1., 1.), "新建传送点", Send(Begin), blue);
++        add(
++            half(2., 0.),
++            "我的传送点",
++            Tab(false, 0),
++            if self.friends { gray } else { purple },
++        );
++        add(
++            half(2., 1.),
++            "在线朋友",
++            Tab(true, 0),
++            if self.friends { purple } else { gray },
++        );
++        if self.friends {
++            for (i, (id, n)) in self.players.iter().enumerate() {
++                add(
++                    [l, y + (3 + i) as f32 * dy, width, dy - 2.],
++                    n,
++                    Send(Tpa(*id)),
++                    blue,
++                )
++            }
++        } else {
++            for (i, (n, d)) in self.points.iter().skip(self.page * 6).take(6).enumerate() {
++                let top = y + (3 + i) as f32 * dy;
++                add(
++                    [l, top, width - 44., dy - 2.],
++                    &format!("{n}  {d}"),
++                    Send(Go(n.clone())),
++                    purple,
++                );
++                add(
++                    [l + width - 41., top, 41., dy - 2.],
++                    "删除",
++                    Send(Delete(n.clone())),
++                    red,
++                )
++            }
++        }
++        if self.page > 0 {
++            add(
++                half(9., 0.),
++                "上一页",
++                Tab(self.friends, self.page - 1),
++                gray,
++            )
++        }
++        if if self.friends {
++            self.more && self.page < 65535
++        } else {
++            self.points.len() > (self.page + 1) * 6
++        } {
++            add(
++                half(9., 1.),
++                "下一页",
++                Tab(self.friends, self.page + 1),
++                gray,
++            )
++        }
++        let title = if self.friends && self.players.is_empty() {
++            "暂无在线朋友"
++        } else if !self.friends && self.points.is_empty() {
++            "暂无传送点"
++        } else {
++            "一键传送"
++        };
++        add(
++            [l, y + 10. * dy, width, dy - 2.],
++            &format!("{title} · 第 {} 页 · 关闭", self.page + 1),
++            Close,
++            gray,
++        );
++        out
++    }
++}
++
++#[cfg(test)]
++mod layout_tests {
++    use super::*;
++    #[test]
++    fn taps_and_paging() {
++        let mut c = Client {
++            prompt: Some((5, "甲".into())),
++            naming: true,
++            ..Default::default()
++        };
++        let buttons = c.buttons(320., 180.);
++        assert_eq!(buttons.len(), 8);
++        assert!(
++            buttons.iter().any(|b| b.contains(10., 90.)
++                && matches!(b.action, Button::Send(Action::Answer(5, true))))
++        );
++        assert!(buttons.iter().any(|b|b.contains(10.,126.)&&matches!(b.action,Button::Send(Action::Name(_)))));
++        c.menu = true;
++        c.page = 4;
++        c.points = (0..30)
++            .map(|i| (format!("点{i}"), "主世界".into()))
++            .collect();
++        for (w, h) in [(320., 180.), (220., 155.), (900., 500.)] {
++            let v = c.buttons(w, h);
++            assert_eq!(
++                v.iter()
++                    .filter(|x| matches!(x.action, Button::Send(Action::Go(_))))
++                    .count(),
++                6
++            );
++            assert!(v.iter().any(|b| matches!(b.action, Button::Tab(false, 3))));
++            assert!(!v.iter().any(|b| matches!(b.action, Button::Tab(false, 5))));
++            for b in &v {
++                let [x, y, bw, bh] = b.rect;
++                assert!(x >= 0. && y >= 0. && x + bw <= w && y + bh <= h);
++                assert_eq!(
++                    v.iter()
++                        .filter(|a| a.contains(x + bw / 2., y + bh / 2.))
++                        .count(),
++                    1
++                )
++            }
++        }
++        c.friends = true;
++        c.more = true;
++        c.page = 0;
++        c.players = vec![(456, "乙".into())];
++        assert!(
++            c.buttons(320., 180.)
++                .iter()
++                .any(|b| matches!(b.action, Button::Send(Action::Tpa(456))))
++        );
++    }
++}
+diff --git a/crates/horizon-client/src/game/travel/service.rs b/crates/horizon-client/src/game/travel/service.rs
+new file mode 100644
+index 0000000..1c115e6
+--- /dev/null
++++ b/crates/horizon-client/src/game/travel/service.rs
+@@ -0,0 +1,742 @@
++// LEC 一键传送 0.2.0. The host owns identities, consent, destinations and files.
++use serde::{Deserialize, Serialize};
++use std::{
++    collections::{HashMap, HashSet, VecDeque},
++    fs,
++    hash::{BuildHasher, RandomState},
++    io::{self, Read, Write},
++    path::Path,
++};
++
++pub const CHANNEL: &str = "lecteleport:v1";
++pub type Id = u128;
++pub type Conn = Option<u32>;
++fn fresh() -> u64 {
++    RandomState::new().hash_one("lecteleport:v1")
++}
++#[derive(Clone, Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Request {
++    pub session: u64,
++    pub seq: u64,
++    pub action: Action,
++}
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub enum Action {
++    Home,
++    Set,
++    Death,
++    Friends(u16),
++    Points,
++    Tpa(u64),
++    Answer(u64, bool),
++    Begin,
++    Name(String),
++    Cancel,
++    Go(String),
++    Delete(String),
++}
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub enum Reply {
++    Hello(u64),
++    Note(String),
++    Prompt(u64, String),
++    Clear(u64),
++    Friends(u16, bool, Vec<(u64, String)>),
++    Points(Vec<(String, String)>),
++    Naming(bool),
++}
++#[derive(Clone, Debug, PartialEq)]
++pub struct Place(pub String, pub [f64; 3]);
++impl Place {
++    pub fn valid(&self) -> bool {
++        let [x, y, z] = self.1;
++        let range = match self.0.as_str() {
++            "minecraft:overworld" => -64.0..320.0,
++            "minecraft:the_nether" | "minecraft:the_end" => 0.0..256.0,
++            _ => return false,
++        };
++        x.abs() <= 29999984.0 && z.abs() <= 29999984.0 && range.contains(&y)
++    }
++    fn moved(&self, p: &Self) -> bool {
++        self.0 != p.0 || self.1.iter().zip(p.1).any(|(a, b)| (a - b).abs() > 0.5)
++    }
++    fn line(&self) -> String {
++        let [x, y, z] = self.1;
++        format!("{} {x} {y} {z}", self.0)
++    }
++    fn label(&self) -> String {
++        let [x, y, z] = self.1;
++        let d = match self.0.as_str() {
++            "minecraft:overworld" => "主世界",
++            "minecraft:the_nether" => "下界",
++            _ => "末地",
++        };
++        format!("{d} {x:.0} {y:.0} {z:.0}")
++    }
++}
++#[derive(Clone)]
++pub struct Player {
++    pub conn: Conn,
++    pub name: String,
++    pub pos: Place,
++    pub death: Option<Place>,
++}
++pub type Online = HashMap<Id, Player>;
++type Rows = Vec<(Id, String, Place)>;
++fn fail() -> io::Error {
++    io::Error::other("invalid travel data")
++}
++pub fn clean(name: &str) -> String {
++    name.replace(['\n', '\r', '\t'], " ")
++        .trim()
++        .chars()
++        .filter(|c| !c.is_control() && *c != '§')
++        .take(16)
++        .collect()
++}
++fn read(text: &str, wp: bool) -> io::Result<Rows> {
++    let mut rows = vec![];
++    let mut seen = HashSet::new();
++    for line in text
++        .lines()
++        .filter(|s| !s.trim().is_empty() && !s.trim_start().starts_with('#'))
++    {
++        let (id, name, pos) = if wp {
++            let mut f = line.splitn(3, '\t');
++            (
++                f.next().ok_or_else(fail)?,
++                f.next().ok_or_else(fail)?,
++                f.next().ok_or_else(fail)?,
++            )
++        } else {
++            let (id, pos) = line
++                .trim()
++                .split_once(char::is_whitespace)
++                .ok_or_else(fail)?;
++            (id, "", pos)
++        };
++        let id = u128::from_str_radix(id, 16).map_err(|_| fail())?;
++        let mut f = pos.split_whitespace();
++        let d = f.next().ok_or_else(fail)?;
++        let mut number = || f.next().and_then(|s| s.parse().ok()).ok_or_else(fail);
++        let place = Place(d.to_string(), [number()?, number()?, number()?]);
++        if !place.valid()
++            || f.next().is_some()
++            || wp && (name.is_empty() || clean(name) != name)
++            || !seen.insert((id, name))
++        {
++            return Err(fail());
++        }
++        rows.push((id, name.into(), place));
++    }
++    Ok(rows)
++}
++const MAX: u64 = 8 << 20;
++fn load(path: &Path) -> io::Result<String> {
++    match fs::symlink_metadata(path) {
++        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
++        Ok(m) if m.is_file() && m.len() <= MAX => {}
++        _ => return Err(fail()),
++    }
++    let mut data = String::new();
++    fs::File::open(path)?
++        .take(MAX + 1)
++        .read_to_string(&mut data)?;
++    if data.len() as u64 > MAX {
++        return Err(fail());
++    }
++    Ok(data)
++}
++fn records(
++    root: &Path,
++    wp: bool,
++    change: impl FnOnce(&mut Rows) -> io::Result<bool>,
++) -> io::Result<Rows> {
++    if root.as_os_str().is_empty() || !root.is_dir() {
++        return Err(fail());
++    }
++    let path = root.join(if wp {
++        "lectp-waypoints.txt"
++    } else {
++        "lectp-homes.txt"
++    });
++    let before = load(&path)?;
++    let mut rows = read(&before, wp)?;
++    if change(&mut rows)? {
++        rows.sort_by_key(|v| v.0);
++        let mut out = String::from(if wp {
++            "# lecteleport waypoints: uuid<TAB>name<TAB>dim x y z\n"
++        } else {
++            "# lecteleport homes: uuid dim x y z\n"
++        });
++        for (id, name, p) in &rows {
++            if wp {
++                out += &format!("{id:032x}\t{name}\t{}\n", p.line())
++            } else {
++                out += &format!("{id:032x} {}\n", p.line())
++            }
++        }
++        if out.len() as u64 > MAX || read(&out, wp)? != rows {
++            return Err(fail());
++        }
++        let tmp = path.with_extension(format!("tmp-{:x}", fresh()));
++        let mut file = fs::File::create_new(&tmp)?;
++        let result = (|| {
++            file.write_all(out.as_bytes())?;
++            file.sync_all()?;
++            drop(file);
++            if load(&path)? != before {
++                return Err(fail());
++            }
++            fs::rename(&tmp, &path)
++        })();
++        if result.is_err() {
++            let _ = fs::remove_file(tmp);
++        }
++        result?;
++    }
++    Ok(rows)
++}
++struct Session {
++    conn: Conn,
++    handle: u64,
++    key: u64,
++    seq: u64,
++    queue: VecDeque<Action>,
++    name: Option<(Place, u64)>,
++    save_at: u64,
++}
++struct Ask {
++    from: Id,
++    token: u64,
++    end: u64,
++}
++struct Warm {
++    start: Place,
++    to: Place,
++    friend: Option<Id>,
++    end: u64,
++}
++#[derive(Default)]
++pub struct Server {
++    tick: u64,
++    sessions: HashMap<Id, Session>,
++    asks: HashMap<Id, Ask>,
++    warm: HashMap<Id, Warm>,
++    cool: HashMap<Id, u64>,
++    pub out: Vec<(Id, Reply)>,
++}
++impl Server {
++    pub fn receive(&mut self, id: Id, conn: Conn, bytes: &[u8]) -> bool {
++        if bytes.len() > 512 {
++            return false;
++        }
++        let Some(s) = self.sessions.get_mut(&id) else {
++            return false;
++        };
++        if s.conn != conn {
++            return false;
++        }
++        let Ok(r) = serde_json::from_slice::<Request>(bytes) else {
++            return false;
++        };
++        if r.session != s.key || r.seq <= s.seq {
++            return false;
++        }
++        s.seq = r.seq;
++        if s.queue.len() >= 8 {
++            return false;
++        }
++        s.queue.push_back(r.action);
++        true
++    }
++    fn note(&mut self, id: Id, text: &str) {
++        self.out.push((id, Reply::Note(text.into())))
++    }
++    fn begin(&mut self, id: Id, here: &Place, to: Place, who: Option<Id>, wait: u16) {
++        if !to.valid() {
++            self.note(id, "目标无效");
++            return;
++        }
++        if self.cool.contains_key(&id) || self.warm.contains_key(&id) {
++            self.note(id, "冷却中或正在读条");
++            return;
++        }
++        self.warm.insert(
++            id,
++            Warm {
++                start: here.clone(),
++                to,
++                friend: who,
++                end: self.tick + wait as u64,
++            },
++        );
++        self.note(id, &format!("{} 秒后传送，移动取消", wait as f32 / 20.))
++    }
++    fn act(
++        &mut self,
++        id: Id,
++        a: Action,
++        p: &Online,
++        root: &Path,
++        [wait, _, expiry]: [u16; 3],
++    ) -> io::Result<()> {
++        let here = &p[&id].pos;
++        let until = self.tick + expiry as u64;
++        if matches!(a, Action::Set | Action::Name(_) | Action::Delete(_)) {
++            let s = self.sessions.get_mut(&id).unwrap();
++            if self.tick < s.save_at {
++                self.note(id, "操作太快，请稍后再试");
++                return Ok(());
++            }
++            s.save_at = self.tick + 10;
++        }
++        match a {
++            Action::Set => {
++                records(root, false, |r| {
++                    r.retain(|v| v.0 != id);
++                    r.push((id, String::new(), here.clone()));
++                    Ok(true)
++                })?;
++                self.note(id, &format!("家已设在 {}", here.label()))
++            }
++            Action::Home => {
++                if let Some(v) = records(root, false, |_| Ok(false))?
++                    .into_iter()
++                    .find(|v| v.0 == id)
++                {
++                    self.begin(id, here, v.2, None, wait)
++                } else {
++                    self.note(id, "还没设家")
++                }
++            }
++            Action::Death => {
++                if let Some(d) = p[&id].death.clone() {
++                    self.begin(id, here, d, None, wait)
++                } else {
++                    self.note(id, "没有死亡点")
++                }
++            }
++            Action::Friends(page) => {
++                let mut list: Vec<_> = p
++                    .iter()
++                    .filter(|(k, _)| **k != id)
++                    .map(|(k, v)| (self.sessions[k].handle, v.name.clone()))
++                    .collect();
++                list.sort_by(|a, b| a.1.cmp(&b.1));
++                let i = page as usize * 6;
++                self.out.push((
++                    id,
++                    Reply::Friends(
++                        page,
++                        list.len() > i + 6,
++                        list.into_iter().skip(i).take(6).collect(),
++                    ),
++                ));
++            }
++            Action::Tpa(key) => {
++                let Some(to) = self
++                    .sessions
++                    .iter()
++                    .find_map(|(&k, s)| (s.handle == key && k != id).then_some(k))
++                else {
++                    self.note(id, "对方不在线");
++                    return Ok(());
++                };
++                if self.asks.contains_key(&to)
++                    || self.asks.values().any(|v| v.from == id)
++                    || self.warm.contains_key(&id)
++                    || self.cool.contains_key(&id)
++                {
++                    self.note(id, "请求处理中或冷却中");
++                    return Ok(());
++                }
++                let token = fresh();
++                self.asks.insert(
++                    to,
++                    Ask {
++                        from: id,
++                        token,
++                        end: until,
++                    },
++                );
++                self.out
++                    .push((to, Reply::Prompt(token, p[&id].name.clone())));
++                self.note(id, "请求已发送，等待对方接受");
++            }
++            Action::Answer(token, yes) => {
++                if self
++                    .asks
++                    .get(&id)
++                    .is_some_and(|v| v.token == token && v.end > self.tick)
++                {
++                    let ask = self.asks.remove(&id).unwrap();
++                    self.out.push((id, Reply::Clear(token)));
++                    if yes {
++                        self.begin(ask.from, &p[&ask.from].pos, here.clone(), Some(id), wait)
++                    } else {
++                        self.note(ask.from, "对方拒绝了请求")
++                    }
++                } else {
++                    self.note(id, "请求已失效")
++                }
++            }
++            Action::Begin => {
++                self.sessions.get_mut(&id).unwrap().name = Some((here.clone(), until));
++                self.out.push((id, Reply::Naming(true)))
++            }
++            Action::Cancel => {
++                self.sessions.get_mut(&id).unwrap().name = None;
++                self.out.push((id, Reply::Naming(false)))
++            }
++            Action::Go(n) => {
++                if let Some(v) = records(root, true, |_| Ok(false))?
++                    .into_iter()
++                    .find(|v| v.0 == id && v.1 == n)
++                {
++                    self.begin(id, here, v.2, None, wait)
++                } else {
++                    self.note(id, "传送点不存在")
++                }
++            }
++            a @ (Action::Name(_) | Action::Delete(_) | Action::Points) => {
++                let rows = records(root, true, |r| match a {
++                    Action::Name(raw) => {
++                        let Some((at, _)) = self.sessions.get_mut(&id).unwrap().name.take() else {
++                            self.note(id, "起名已过期");
++                            return Ok(false);
++                        };
++                        self.out.push((id, Reply::Naming(false)));
++                        let exists = |n: &str| r.iter().any(|v| v.0 == id && v.1 == n);
++                        if r.iter().filter(|v| v.0 == id).count() >= 30 {
++                            self.note(id, "最多 30 个传送点");
++                            return Ok(false);
++                        }
++                        let mut name = clean(&raw);
++                        if name.is_empty() {
++                            name = (1..=30)
++                                .map(|i| format!("传送点{i}"))
++                                .find(|n| !exists(n))
++                                .unwrap()
++                        }
++                        if exists(&name) {
++                            self.note(id, "名称重复");
++                            return Ok(false);
++                        }
++                        r.push((id, name, at));
++                        Ok(true)
++                    }
++                    Action::Delete(n) => {
++                        let len = r.len();
++                        r.retain(|v| v.0 != id || v.1 != n);
++                        Ok(len != r.len())
++                    }
++                    _ => Ok(false),
++                })?;
++                let values = rows
++                    .into_iter()
++                    .filter(|v| v.0 == id)
++                    .map(|v| (v.1, v.2.label()))
++                    .collect::<Vec<_>>();
++                if values.len() > 30 {
++                    return Err(fail());
++                }
++                self.out.push((id, Reply::Points(values)));
++            }
++        }
++        Ok(())
++    }
++    pub fn step(
++        &mut self,
++        p: &Online,
++        root: &Path,
++        policy: [u16; 3],
++        mut teleport: impl FnMut(Id, &Place) -> bool,
++    ) {
++        self.tick += 1;
++        let t = self.tick;
++        self.cool.retain(|_, end| *end > t);
++        self.sessions
++            .retain(|id, s| p.get(id).is_some_and(|v| v.conn == s.conn));
++        let online = &self.sessions;
++        self.asks.retain(|to, a| {
++            let ok = online.contains_key(to) && online.contains_key(&a.from) && a.end > t;
++            if !ok {
++                self.out.push((*to, Reply::Clear(a.token)));
++                self.out.push((a.from, Reply::Note("请求已失效".into())))
++            }
++            ok
++        });
++        self.warm.retain(|id, w| {
++            let ok = online.contains_key(id) && w.friend.is_none_or(|k| online.contains_key(&k));
++            if !ok {
++                self.out.push((*id, Reply::Note("传送取消".into())))
++            }
++            ok
++        });
++        for (&id, v) in p {
++            self.sessions.entry(id).or_insert_with(|| {
++                let key = fresh();
++                self.out.push((id, Reply::Hello(key)));
++                Session {
++                    handle: fresh(),
++                    key,
++                    conn: v.conn,
++                    seq: 0,
++                    queue: VecDeque::new(),
++                    name: None,
++                    save_at: 0,
++                }
++            });
++        }
++        for &id in p.keys() {
++            let s = self.sessions.get_mut(&id).unwrap();
++            if s.name.as_ref().is_some_and(|v| t >= v.1) {
++                s.name = None;
++                self.out.push((id, Reply::Naming(false)))
++            }
++            if let Some(a) = s.queue.pop_front()
++                && self.act(id, a, p, root, policy).is_err()
++            {
++                self.note(id, "存档读取或写入失败，未覆盖原文件")
++            }
++        }
++        for (id, w) in std::mem::take(&mut self.warm) {
++            if w.start.moved(&p[&id].pos) {
++                self.note(id, "移动或换维度，传送取消")
++            } else if t < w.end {
++                self.warm.insert(id, w);
++            } else if w.to.valid() && teleport(id, &w.to) {
++                self.cool.insert(id, t + policy[1] as u64);
++                self.note(id, "已到达")
++            } else {
++                self.note(id, "传送失败，目标维度未加载或玩家忙碌")
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use Action::*;
++    struct World {
++        s: Server,
++        p: Online,
++        root: std::path::PathBuf,
++        moves: Vec<(Id, Place)>,
++        allowed: bool,
++    }
++    impl World {
++        fn new() -> Self {
++            let root = std::env::temp_dir().join(format!("lecm-{}", fresh()));
++            fs::create_dir(&root).unwrap();
++            let mut w = Self {
++                s: Server::default(),
++                p: Online::new(),
++                root,
++                moves: vec![],
++                allowed: true,
++            };
++            for id in 1..=3 {
++                w.p.insert(
++                    id,
++                    Player {
++                        conn: Some(id as u32),
++                        name: format!("P{id}"),
++                        pos: Place("minecraft:overworld".into(), [id as f64, 64., 3.]),
++                        death: Some(Place("minecraft:the_end".into(), [0.5, 50., 1.5])),
++                    },
++                );
++            }
++            w.step(1);
++            w
++        }
++        fn step(&mut self, n: usize) {
++            for _ in 0..n {
++                self.s.out.clear();
++                self.s.step(&self.p, &self.root, [60, 200, 1200], |id, to| {
++                    if self.allowed {
++                        self.moves.push((id, to.clone()))
++                    }
++                    self.allowed
++                })
++            }
++        }
++        fn bytes(&self, id: Id, a: Action) -> Vec<u8> {
++            let s = &self.s.sessions[&id];
++            serde_json::to_vec(&Request {
++                session: s.key,
++                seq: s.seq + 1,
++                action: a,
++            })
++            .unwrap()
++        }
++        fn act(&mut self, id: Id, a: Action) {
++            let b = self.bytes(id, a);
++            assert!(self.s.receive(id, self.p[&id].conn, &b));
++            self.step(1)
++        }
++        fn ask(&mut self) -> u64 {
++            let k = self.s.sessions[&2].handle;
++            self.act(1, Tpa(k));
++            self.s.asks[&2].token
++        }
++    }
++    impl Drop for World {
++        fn drop(&mut self) {
++            let _ = fs::remove_dir_all(&self.root);
++        }
++    }
++    #[test]
++    fn wire_identity_bounds_replay() {
++        let mut w = World::new();
++        let b = w.bytes(1, Home);
++        assert!(!w.s.receive(1, Some(2), &b));
++        assert!(!w.s.receive(2, Some(2), &b));
++        let mut data: serde_json::Value = serde_json::from_slice(&b).unwrap();
++        data["uuid"] = serde_json::json!(2);
++        data["dest"] = serde_json::json!([1, 2, 3]);
++        assert!(!w.s.receive(1, Some(1), &serde_json::to_vec(&data).unwrap()));
++        assert!(!w.s.receive(1, Some(1), &[0; 513]));
++        assert!(w.s.receive(1, Some(1), &b));
++        assert!(!w.s.receive(1, Some(1), &b));
++        let old = w.bytes(1, Set);
++        w.p.get_mut(&1).unwrap().conn = Some(44);
++        w.step(1);
++        assert!(!w.s.receive(1, Some(44), &old));
++    }
++    #[test]
++    fn consent_bound_once() {
++        let mut w = World::new();
++        let t = w.ask();
++        w.act(3, Answer(t, true));
++        assert!(w.s.warm.is_empty());
++        w.act(2, Answer(t, false));
++        assert!(w.s.asks.is_empty());
++        let next = w.ask();
++        w.act(2, Answer(t, true));
++        assert!(w.s.warm.is_empty());
++        w.act(2, Answer(next, true));
++        w.act(2, Answer(next, true));
++        w.step(58);
++        assert!(w.moves.is_empty());
++        w.step(1);
++        assert_eq!(w.moves, vec![(1, w.p[&2].pos.clone())]);
++        w.act(1, Death);
++        assert!(w.s.warm.is_empty());
++        w.step(198);
++        assert!(w.s.cool.contains_key(&1));
++        w.step(1);
++        assert!(w.s.cool.is_empty());
++    }
++    #[test]
++    fn expiry_and_disconnect() {
++        let mut w = World::new();
++        let t = w.ask();
++        w.step(1199);
++        w.act(2, Answer(t, true));
++        assert!(w.s.warm.is_empty());
++        let t = w.ask();
++        w.act(2, Answer(t, true));
++        w.p.remove(&2);
++        w.step(61);
++        assert!(w.moves.is_empty());
++        let mut w = World::new();
++        w.ask();
++        w.p.remove(&1);
++        w.step(1);
++        assert!(w.s.asks.is_empty());
++    }
++    #[test]
++    fn warmup_motion_dimension_and_failure() {
++        for i in 0..3 {
++            let mut w = World::new();
++            w.act(1, Death);
++            w.p.get_mut(&1).unwrap().pos.1[i] += 0.501;
++            w.step(60);
++            assert!(w.moves.is_empty());
++        }
++        let mut w = World::new();
++        w.act(1, Death);
++        w.p.get_mut(&1).unwrap().pos.0 = "minecraft:the_nether".into();
++        w.step(60);
++        assert!(w.moves.is_empty());
++        w.allowed = false;
++        w.act(1, Death);
++        w.step(60);
++        assert!(w.s.cool.is_empty());
++        w.allowed = true;
++        w.act(1, Death);
++        w.p.get_mut(&1).unwrap().pos.1[0] += 0.5;
++        w.step(60);
++        assert_eq!(w.moves[0].1, w.p[&1].death.clone().unwrap());
++        for (d, x) in [
++            ("bad", 0.),
++            ("minecraft:overworld", f64::NAN),
++            ("minecraft:overworld", 3e7),
++        ] {
++            assert!(!Place(d.into(), [x, 64., 0.]).valid());
++        }
++    }
++    #[test]
++    fn homes_and_bad_file_preservation() {
++        let mut w = World::new();
++        w.act(1, Set);
++        w.act(2, Set);
++        w.p.remove(&2);
++        w.step(10);
++        w.act(1, Set);
++        let path = w.root.join("lectp-homes.txt");
++        assert_eq!(read(&load(&path).unwrap(), false).unwrap().len(), 2);
++        w.p.get_mut(&1).unwrap().pos.1[0] = 20.;
++        w.act(1, Home);
++        w.step(60);
++        assert_eq!(w.moves[0].1.1[0], 1.);
++        for bad in [
++            "broken",
++            "1 minecraft:overworld NaN 64 0",
++            "1 minecraft:overworld 0 64 0\n1 minecraft:overworld 1 64 0",
++        ] {
++            fs::write(&path, bad).unwrap();
++            w.step(11);
++            w.act(1, Set);
++            assert_eq!(load(&path).unwrap(), bad);
++        }
++    }
++    #[test]
++    fn waypoint_names_limit_and_frozen_position() {
++        let mut w = World::new();
++        w.act(1, Begin);
++        w.p.get_mut(&1).unwrap().pos.1[0] = 30.;
++        w.act(1, Name(" 村庄\t一 ".into()));
++        let path = w.root.join("lectp-waypoints.txt");
++        let rows = read(&load(&path).unwrap(), true).unwrap();
++        assert_eq!(rows[0].1, "村庄 一");
++        assert_eq!(rows[0].2.1[0], 1.);
++        assert_eq!(clean(&"村".repeat(17)).chars().count(), 16);
++        for _ in 0..30 {
++            w.step(10);
++            w.act(1, Begin);
++            w.act(1, Name(String::new()))
++        }
++        let rows = read(&load(&path).unwrap(), true).unwrap();
++        assert_eq!(rows.len(), 30);
++        assert_eq!(rows[1].1, "传送点1");
++        w.step(10);
++        w.act(1, Delete("传送点1".into()));
++        w.step(10);
++        w.act(1, Begin);
++        w.act(1, Cancel);
++        w.act(1, Name("取消".into()));
++        w.step(10);
++        w.act(1, Begin);
++        w.step(1200);
++        w.act(1, Name("过期".into()));
++        assert_eq!(read(&load(&path).unwrap(), true).unwrap().len(), 29);
++        w.act(1, Go("村庄 一".into()));
++        w.step(60);
++        assert_eq!(w.moves[0].1.1[0], 1.);
++    }
++}
+diff --git a/crates/horizon-mod-sdk/src/lib.rs b/crates/horizon-mod-sdk/src/lib.rs
+index a21d413..bf2245e 100644
+--- a/crates/horizon-mod-sdk/src/lib.rs
++++ b/crates/horizon-mod-sdk/src/lib.rs
+@@ -40,4 +40,5 @@ wit_bindgen::generate!({
+ pub use exports::horizon::mods::events::{Guest as __Guest, Registration};
+ pub use exports::horizon::mods::ui_events::Guest as __UiEventsGuest;
++pub use horizon::mods::travel_client;
+ pub use horizon::mods::{
+     browser, chat, command, food_overlay, game, hud, input, log, recipes, render, storage, ui,
+@@ -200,4 +201,5 @@ pub mod server {
+     };
+     pub use horizon::mods::players::{self, GameMode, Player};
++    pub use horizon::mods::travel_server;
+     pub use horizon::mods::world::{self, BlockChange};
+ 
+diff --git a/crates/horizon-mod-sdk/wit/horizon.wit b/crates/horizon-mod-sdk/wit/horizon.wit
+index 54b769e..7023fe4 100644
+--- a/crates/horizon-mod-sdk/wit/horizon.wit
++++ b/crates/horizon-mod-sdk/wit/horizon.wit
+@@ -802,4 +802,5 @@ world horizon-mod {
+ /// and single player's own server.
+ world horizon-server-mod {
++    import travel-server;
+     import log;
+     import storage;
+@@ -813,4 +814,5 @@ world horizon-server-mod {
+ /// still load and simply hear nothing of their widgets.
+ world horizon-ui-mod {
++    import travel-client;
+     import food-overlay;
+     include horizon-mod;
+@@ -851,2 +853,20 @@ world food-host {
+     import food-overlay;
+ }
++
++/// Client travel controls. No coordinates, identities or consent tokens.
++interface travel-client {
++    /// Mount the native in-game controls.
++    mount: func();
++    /// Physical shortcuts only. 0 menu, 1 home, 2 set home, 3 death.
++    shortcut: func(action: u8);
++}
++
++/// Opt in to the server's constrained travel service.
++interface travel-server {
++    /// Tick durations may only increase warmup and cooldown or shorten expiry.
++    enable: func(warmup: u16, cooldown: u16, expiry: u16);
++}
++world travel-host {
++    import travel-client;
++    import travel-server;
++}
+diff --git a/crates/horizon-mods/src/api_level.rs b/crates/horizon-mods/src/api_level.rs
+index e1a065e..5a64e91 100644
+--- a/crates/horizon-mods/src/api_level.rs
++++ b/crates/horizon-mods/src/api_level.rs
+@@ -8,5 +8,5 @@
+ 
+ /// The newest level this Horizon serves.
+-pub const LEVEL: u32 = 8;
++pub const LEVEL: u32 = 9;
+ 
+ /// Every function the game offers mods, as `interface.function`, with its
+@@ -14,5 +14,8 @@ pub const LEVEL: u32 = 8;
+ /// function takes the next level and raises [`LEVEL`] (the `api_reference`
+ /// test fails until it is listed here).
+-pub const FUNCTIONS: [(&str, u32); 47] = [
++pub const FUNCTIONS: [(&str, u32); 50] = [
++    ("travel-client.mount", 9),
++    ("travel-client.shortcut", 9),
++    ("travel-server.enable", 9),
+     ("log.write", 0),
+     ("game.get-player", 0),
+diff --git a/crates/horizon-mods/src/manifest.rs b/crates/horizon-mods/src/manifest.rs
+index 287cb9b..c00287d 100644
+--- a/crates/horizon-mods/src/manifest.rs
++++ b/crates/horizon-mods/src/manifest.rs
+@@ -78,4 +78,6 @@ pub enum Side {
+ #[serde(rename_all = "kebab-case")]
+ pub enum Capability {
++    TravelClient,
++    TravelServer,
+     GameRead,
+     Chat,
+@@ -107,5 +109,7 @@ pub enum Capability {
+ }
+ impl Capability {
+-    pub const ALL: [Capability; 13] = [
++    pub const ALL: [Capability; 15] = [
++        Capability::TravelClient,
++        Capability::TravelServer,
+         Capability::GameRead,
+         Capability::Chat,
+@@ -126,5 +130,8 @@ impl Capability {
+         matches!(
+             self,
+-            Capability::Storage | Capability::Players | Capability::World
++            Capability::TravelServer
++                | Capability::Storage
++                | Capability::Players
++                | Capability::World
+         )
+     }
+@@ -132,4 +139,6 @@ impl Capability {
+     pub fn interface(self) -> &'static str {
+         match self {
++            Capability::TravelClient => "travel-client",
++            Capability::TravelServer => "travel-server",
+             Capability::GameRead => "game",
+             Capability::Chat => "chat",
+@@ -150,4 +159,7 @@ impl Capability {
+     /// `experimental = ["<name>"]` in its manifest.
+     pub fn is_experimental(self) -> bool {
++        if matches!(self, Self::TravelClient | Self::TravelServer) {
++            return true;
++        }
+         matches!(
+             self,
+@@ -162,4 +174,6 @@ impl Capability {
+     pub fn describe(self) -> &'static str {
+         match self {
++            Capability::TravelClient => "show travel controls and request travel as you",
++            Capability::TravelServer => "allow players to save homes and travel with consent",
+             Capability::GameRead => "see your position, health and the time",
+             Capability::Chat => "show you chat messages",
+@@ -210,4 +224,6 @@ impl fmt::Display for Capability {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         let name = match self {
++            Capability::TravelClient => "travel-client",
++            Capability::TravelServer => "travel-server",
+             Capability::GameRead => "game-read",
+             Capability::Chat => "chat",
+diff --git a/crates/horizon-mods/src/runtime.rs b/crates/horizon-mods/src/runtime.rs
+index 7d33ea3..569b8f4 100644
+--- a/crates/horizon-mods/src/runtime.rs
++++ b/crates/horizon-mods/src/runtime.rs
+@@ -401,4 +401,7 @@ impl BrowserState {
+ 
+ struct State {
++    travel: bool,
++    shortcut: Option<u8>,
++    policy: Option<[u16; 3]>,
+     name: String,
+     id: String,
+@@ -544,4 +547,6 @@ impl Mods {
+             mod_world::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
+                 .map_err(|e| e.to_string())?;
++            travel::TravelHost::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
++                .map_err(|e| e.to_string())?;
+             UiHost::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
+                 .map_err(|e| e.to_string())?;
+@@ -612,4 +617,7 @@ impl Mods {
+             .join(&m.id);
+         let state = State {
++            travel: false,
++            shortcut: None,
++            policy: None,
+             name: m.name.clone(),
+             id: m.id.clone(),
+@@ -2029,2 +2037,43 @@ impl food_bindings::horizon::mods::food_overlay::Host for State {
+     }
+ }
++
++mod travel {
++    wasmtime::component::bindgen!({path:"../horizon-mod-sdk/wit",world:"travel-host"});
++}
++impl travel::horizon::mods::travel_client::Host for State {
++    fn mount(&mut self) {
++        self.travel = true;
++    }
++    fn shortcut(&mut self, action: u8) {
++        if self.travel && action < 4 {
++            self.shortcut = Some(action);
++        }
++    }
++}
++impl travel::horizon::mods::travel_server::Host for State {
++    fn enable(&mut self, w: u16, c: u16, e: u16) {
++        self.policy = Some([w.clamp(60, 1200), c.clamp(200, 12000), e.clamp(1, 1200)]);
++    }
++}
++impl Mods {
++    pub fn travel_owner(&self) -> Option<usize> {
++        self.entries
++            .iter()
++            .position(|e| e.run.as_ref().is_some_and(|r| r.store.data().travel))
++    }
++    pub fn travel_shortcut(&mut self) -> Option<u8> {
++        let owner = self.travel_owner()?;
++        self.entries[owner]
++            .run
++            .as_mut()?
++            .store
++            .data_mut()
++            .shortcut
++            .take()
++    }
++    pub fn travel_policy(&self) -> Option<[u16; 3]> {
++        self.entries
++            .iter()
++            .find_map(|e| e.run.as_ref()?.store.data().policy)
++    }
++}

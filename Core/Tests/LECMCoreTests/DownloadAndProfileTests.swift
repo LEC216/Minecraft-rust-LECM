@@ -52,3 +52,62 @@ final class DownloadAndProfileTests: XCTestCase {
         XCTAssertEqual(restored.selected, first)
     }
 }
+
+extension DownloadAndProfileTests {
+    private typealias Downloader = OfficialResourceDownloader
+
+    func testInboxRejectsInvalidResponsesAndRecoversOfficialFallback() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent(".incoming")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let source = URL(string: "https://piston-data.mojang.com/test")!
+        let mirror = try XCTUnwrap(Downloader.domesticMirror(for: source))
+        let file = root.appendingPathComponent("temp")
+        try Data("abc".utf8).write(to: file)
+        func stage(_ end: URL, status: Int = 200, limit: Int64 = 3) throws -> URL {
+            let response = HTTPURLResponse(url: end, statusCode: status, httpVersion: nil, headerFields: nil)
+            return try Downloader.stage(file, response: response, source: source, directory: directory, limit: limit)
+        }
+        XCTAssertThrowsError(try stage(mirror))
+        XCTAssertThrowsError(try stage(URL(string: "http://piston-data.mojang.com/test")!))
+        XCTAssertThrowsError(try stage(URL(string: "https://example.org/")!))
+        XCTAssertThrowsError(try stage(source, status: 403))
+        XCTAssertThrowsError(try stage(source, limit: 2))
+        let saved = try stage(source)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertNotEqual(saved, Downloader.inboxFile(for: mirror, in: directory))
+        let queue = Downloader.Transfers()
+        try await queue.connect(root, configuration: .ephemeral)
+        let retryMirror = await queue.preferMirror(for: source, defaultValue: true)
+        XCTAssertFalse(retryMirror)
+        for _ in 0..<2 {
+            let recovered = try await queue.fetch(source, limit: 3)
+            XCTAssertEqual(recovered.path, saved.path)
+            queue.stop()
+        }
+    }
+
+    func testPinnedMetadataAndCancelledCacheReuse() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("abc".utf8).write(to: file)
+        let checksum = "a9993e364706816aba3e25717850c26c9cd0d89d"
+        let pin = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        XCTAssertFalse(try Downloader.verifiedInput(file, checksum: checksum, size: nil,
+                                                    maximum: 3, sha256: "wrong"))
+        let source = URL(string: "https://piston-meta.mojang.com/test")!
+        let attempt = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await Downloader().save(source, checksum: checksum, size: nil,
+                                        maximum: 3, at: file, sha256: pin)
+        }
+        do {
+            try await attempt.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        try await Downloader().save(source, checksum: checksum, size: nil,
+                                    maximum: 3, at: file, sha256: pin)
+        XCTAssertEqual(try Data(contentsOf: file), Data("abc".utf8))
+    }
+}

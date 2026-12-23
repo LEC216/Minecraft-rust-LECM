@@ -1,9 +1,7 @@
 import Foundation
 import Metal
 import SwiftUI
-#if LECM_ENGINE_DIRECT_START
 import UIKit
-#endif
 
 #if !LECM_ENGINE_COLD_START && !LECM_ENGINE_DIRECT_START
 @main
@@ -30,6 +28,7 @@ private struct Launcher: View {
     @State private var downloadText: String?
     @State private var counts: OfficialResourceDownloader.Progress?
     @AppStorage("lecm.localPlayerProfiles.v1") private var profileData = Data()
+    @AppStorage("lecm.initialProfilePromptShown.v1") private var initialProfilePromptShown = false
     @State private var creatingProfile = false
     @State private var nickname = ""
     @State private var profileError: String?
@@ -43,6 +42,14 @@ private struct Launcher: View {
     #endif
     #if LECM_ENGINE_DIRECT_START
     @State private var startingGame = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var officialOnlineCount = "查询中…"
+    @State private var confirmingOfficialJoin = false
+    private let officialServerAddress = "play.edgerunners.cn:31576"
+
+    private var shouldQueryOfficialServer: Bool {
+        page == .home && scenePhase == .active && !startingGame
+    }
     @State private var modImportStatus: String?
     @State private var shaderImportStatus: String?
     #endif
@@ -76,10 +83,19 @@ private struct Launcher: View {
                 .tabItem { Label("设置", systemImage: "gearshape") }
                 .tag(Page.settings)
         }
+        .onAppear { resumeDownloadIfNeeded() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            resumeDownloadIfNeeded()
+        }
         .tint(accent)
         .preferredColorScheme(.dark)
+        .onAppear { promptForInitialProfileIfNeeded() }
         #if LECM_ENGINE_DIRECT_START
         .task { WasmSandboxTest.prepareInboxes() }
+        .task(id: shouldQueryOfficialServer) {
+            guard shouldQueryOfficialServer else { return }
+            await queryOfficialServer()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .lecmLauncherRestored)) { notification in
             startingGame = false
             if let failure = notification.object as? String {
@@ -166,6 +182,10 @@ private struct Launcher: View {
             Text(launchStatus)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+
+            #if LECM_ENGINE_DIRECT_START
+            officialServerCard
+            #endif
             #else
             Button { } label: {
                 Label("开始游戏", systemImage: "play.fill")
@@ -183,6 +203,78 @@ private struct Launcher: View {
             #endif
         }
     }
+
+    #if LECM_ENGINE_DIRECT_START
+    private var officialServerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("LECM 官方服务器")
+                .font(.title2.weight(.heavy))
+                .accessibilityAddTraits(.isHeader)
+            Text("当前在线人数  " + officialOnlineCount)
+                .font(.system(.caption, design: .monospaced).weight(.medium))
+                .foregroundStyle(accent)
+                .monospacedDigit()
+
+            Button { confirmingOfficialJoin = true } label: {
+                Label("加入服务器", systemImage: "arrow.right.circle.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(download != nil || assemblingResources || startingGame)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, minHeight: 220, alignment: .bottomLeading)
+        .background {
+            GeometryReader { proxy in
+                ZStack {
+                    panel
+                    Image("OfficialServerHero")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .accessibilityHidden(true)
+                    LinearGradient(
+                        colors: [.black.opacity(0.68), .black.opacity(0.20), .clear],
+                        startPoint: .bottomLeading, endPoint: .topTrailing
+                    )
+                }
+                .clipped()
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .alert("确认加入服务器？", isPresented: $confirmingOfficialJoin) {
+            Button("取消", role: .cancel) {}
+            Button("确认加入") {
+                guard download == nil, !assemblingResources, !startingGame else { return }
+                requestGameStart(server: officialServerAddress)
+            }
+        } message: {
+            Text("确认后将打开游戏并连接 LECM 官方服务器。")
+        }
+    }
+
+    private func queryOfficialServer() async {
+        officialOnlineCount = "查询中…"
+        let address = officialServerAddress
+        while !Task.isCancelled {
+            let status = await Task.detached(priority: .utility) {
+                ServerStatus.read(address)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let online = status?.online, let maximum = status?.maximum {
+                officialOnlineCount = "\(online)/\(maximum)"
+            } else {
+                officialOnlineCount = "暂无数据"
+            }
+            do {
+                try await Task.sleep(for: .seconds(30))
+            } catch {
+                return
+            }
+        }
+    }
+    #endif
 
     #if LECM_ENGINE_COLD_START || LECM_ENGINE_DIRECT_START
     private func requestGameStart(server: String? = nil) {
@@ -259,12 +351,15 @@ private struct Launcher: View {
                         .foregroundStyle(.secondary)
                 }
                 if download != nil && !isPreparingResources {
-                    Button("停止下载", role: .cancel) { download?.cancel() }
-                        .buttonStyle(.bordered)
+                    Button("停止下载", role: .cancel) {
+                        UserDefaults.standard.removeObject(forKey: downloadIntent)
+                        download?.cancel()
+                    }
+                    .buttonStyle(.bordered)
                 }
                 #if LECM_DEVICE_PREPARE
                 if download == nil {
-                    Text("首次下载和准备资源时，请保持 LECM 在前台。")
+                    Text("已排队的下载可在后台继续。请回到前台完成验证和资源生成，勿强制关闭应用。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 #endif
@@ -464,12 +559,25 @@ private struct Launcher: View {
         }
     }
 
+    private var downloadIntent: String { "LECM.pendingResources." + ResourceProbe.targetVersion }
+
+    private func resumeDownloadIfNeeded() {
+        if UIApplication.shared.applicationState == .active,
+           UserDefaults.standard.bool(forKey: downloadIntent) {
+            startDownload()
+        }
+    }
+
     private func startDownload() {
         guard canStartDownload else { return }
+        UserDefaults.standard.set(true, forKey: downloadIntent)
         counts = nil
         downloadText = "正在获取并验证 \(ResourceProbe.targetVersion) 版本清单。"
         download = Task { @MainActor in
-            defer { download = nil }
+            defer {
+                UserDefaults.standard.removeObject(forKey: downloadIntent)
+                download = nil
+            }
             do {
                 let base = try FileManager.default.url(
                     for: .applicationSupportDirectory, in: .userDomainMask,
@@ -485,11 +593,18 @@ private struct Launcher: View {
                 try await OfficialResourceDownloader().run(to: cache) { progress in
                     await MainActor.run {
                         counts = progress
-                        downloadText = "正在下载或核验已有文件，请保持应用在前台。"
+                        downloadText = "正在下载或核验已有文件。系统可在后台继续已排队的下载。"
                     }
                 }
                 #if LECM_DEVICE_PREPARE
                 try Task.checkCancellation()
+                if UIApplication.shared.applicationState != .active {
+                    downloadText = "已下载并校验。回到前台后将自动生成资源。"
+                    for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
+                        if UIApplication.shared.applicationState == .active { break }
+                    }
+                    try Task.checkCancellation()
+                }
                 assemblingResources = true
                 counts = nil
                 downloadText = "正在这台 iPhone 上生成资源，请保持 LECM 在前台。"
@@ -515,8 +630,20 @@ private struct Launcher: View {
         }
     }
 
+    private func promptForInitialProfileIfNeeded() {
+        guard !initialProfilePromptShown,
+              profiles?.profiles.isEmpty == true else { return }
+        initialProfilePromptShown = true
+        nickname = ""
+        profileError = nil
+        creatingProfile = true
+    }
+
     private func addProfile() {
         updateProfiles { try $0.add(nickname) }
+        if profileError != nil {
+            page = .settings
+        }
     }
 
     private func selectProfile(_ id: UUID) {

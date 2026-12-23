@@ -106,3 +106,34 @@ replace(touch, """            if control == Control::Move {
                 );
             } else if control == Control::Move {
                 if self.settings.mode == Mode::Dpad {""")
+
+# Offer LECM's own server once, on the actual in-game multiplayer screen.
+# Use the upstream NBT prepend operation to preserve all existing fields.
+multiplayer = src / "multiplayer.rs"
+replace(multiplayer, """    pub fn list(saves: &Path) -> Self {
+        let servers = servers::load(&servers_file(saves));""", """    pub fn list(saves: &Path) -> Self {
+        #[cfg(target_os = "ios")]
+        let _ = Self::offer_lecm_official(saves);
+        let servers = servers::load(&servers_file(saves));""")
+replace(multiplayer, "    pub fn list(saves: &Path) -> Self {", """    #[cfg(any(target_os = "ios", test))]
+    fn offer_lecm_official(saves: &Path) -> std::io::Result<()> {
+        const ADDRESS: &str = "play.edgerunners.cn:31576";
+        const NAME: &str = "LECM 官方服务器";
+        let file = servers_file(saves);
+        let marker = file.with_file_name("lecm_official_server.txt");
+        let _guard = SAVING.lock();
+        if marker.try_exists()? {
+            return Ok(());
+        }
+        let already_present = servers::load(&file)
+            .iter()
+            .any(|entry| address_key(&entry.ip) == address_key(ADDRESS));
+        if !already_present {
+            // Fails without replacing a malformed or unreadable servers.dat.
+            servers::prepend(&file, &ServerEntry::new(NAME, ADDRESS))?;
+        }
+        // Write only after success, so removing the default never adds it back.
+        std::fs::write(marker, ADDRESS)
+    }
+
+    pub fn list(saves: &Path) -> Self {""")

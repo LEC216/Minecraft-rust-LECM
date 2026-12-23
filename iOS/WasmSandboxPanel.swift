@@ -25,6 +25,7 @@ struct ResourceAddOnCards: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             card("模组", icon: "shippingbox") {
+                Text("已内置 AppleSkin、一键传送和 OP 管理，首次启动会自动准备；已有模组和启停设置不会被覆盖。").font(.footnote).foregroundStyle(.secondary)
                 Text("将信任的 .hmod 放到「文件 → 我的 iPhone → LECM → Mods」。下次开始游戏时自动检查，新的兼容模组会启用。")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let modImportStatus {
@@ -99,9 +100,26 @@ enum WasmSandboxTest {
     private static let maxHmodBytes = 32 * 1024 * 1024
     private enum FileFailure: Error { case unavailable, tooLarge }
 
+    private static let preinstallLock = NSLock()
+    private static let preinstallReceiptKey = "LECM.bundledModSeed.v1"
+
     static func prepareInboxes() {
         _ = try? directory()
         _ = try? directory(named: "Shaderpacks")
+        _ = seedBundledMods()
+    }
+
+    private static func seedBundledMods() -> [String] {
+        preinstallLock.lock()
+        defer { preinstallLock.unlock() }
+        guard let root = Bundle.main.resourceURL?.appendingPathComponent("BundledMods", isDirectory: true),
+              FileManager.default.fileExists(atPath: root.path),
+              let inbox = try? directory() else { return [] }
+        let defaults = UserDefaults.standard
+        let recorded = Set(defaults.stringArray(forKey: preinstallReceiptKey) ?? [])
+        let result = BundledModSeed.seed(bundle: root, inbox: inbox, recorded: recorded)
+        defaults.set(result.recorded.sorted(), forKey: preinstallReceiptKey)
+        return result.issues
     }
 
     private static func directory(named name: String = "Mods") throws -> URL {
@@ -116,7 +134,20 @@ enum WasmSandboxTest {
     }
 
     static func files(ext: String) throws -> [String] {
-        try files(in: directory(), extensions: [ext])
+        let inbox = try directory()
+        var names = try files(in: inbox, extensions: [ext])
+        if ext.lowercased() == "hmod" {
+            // The fixed five prepared entries remain visible even when the
+            // user's shared inbox reaches its bounded enumeration limit.
+            for name in BundledModSeed.packageNames where !names.contains(name) {
+                let url = inbox.appendingPathComponent(name, isDirectory: false)
+                if let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                   values.isRegularFile == true, values.isSymbolicLink != true {
+                    names.append(name)
+                }
+            }
+        }
+        return names.sorted()
     }
 
     static func shaderFiles() throws -> [String] {
@@ -233,8 +264,11 @@ enum WasmSandboxTest {
 
     static func syncMods() -> String? {
         do {
-            let names = try files(ext: "hmod")
-            guard !names.isEmpty else { return nil }
+            let seedIssues = seedBundledMods()
+            let names = BundledModSeed.orderForImport(try files(ext: "hmod"))
+            guard !names.isEmpty else {
+                return seedIssues.isEmpty ? nil : "部分内置模组准备失败，下次启动会重试。"
+            }
             let inbox = try directory()
             let installed = try installedDirectory()
             let settings = installed.deletingLastPathComponent().appendingPathComponent("horizon-mods.txt")
@@ -242,7 +276,7 @@ enum WasmSandboxTest {
             let receiptKey = "LECM.autoEnabledHmodIDs.v1"
             var seen = Set(defaults.stringArray(forKey: receiptKey) ?? [])
             var validated = Set<String>()
-            var issues: [String] = []
+            var issues: [String] = seedIssues.map { "\($0)：内置包准备失败" }
             for name in names {
                 do { validated.insert(try validateAndInstall(name, from: inbox, to: installed)) }
                 catch let failure as ImportFailure { issues.append("\(name)：\(failure.rawValue)") }

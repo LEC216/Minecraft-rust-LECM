@@ -35,7 +35,7 @@ private struct SavedServer: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-private struct ServerStatus: Decodable, Sendable {
+struct ServerStatus: Decodable, Sendable {
     let message: String
     let version: String
     let online: UInt32?

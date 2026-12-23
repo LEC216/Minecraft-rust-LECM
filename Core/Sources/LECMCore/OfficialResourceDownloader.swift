@@ -68,7 +68,11 @@ public struct OfficialResourceDownloader {
         }
     }
 
+    #if os(iOS)
+    private let configuration: URLSessionConfiguration
+    #else
     private let session: URLSession
+    #endif
     private let mirrorHealth = MirrorHealth()
     private static let mirrorHost = "bmclapi2.bangbang93.com"
 
@@ -85,19 +89,36 @@ public struct OfficialResourceDownloader {
     ]
 
     public init() {
+        #if os(iOS)
+        let settings = URLSessionConfiguration.background(withIdentifier: "lecm.resources.26-3.v1")
+        // winit owns UIApplicationDelegate. Deliver events at next activation.
+        settings.sessionSendsLaunchEvents = false
+        settings.isDiscretionary = false
+        settings.httpCookieStorage = nil
+        settings.tlsMinimumSupportedProtocolVersion = .TLSv12
+        #else
         let settings = URLSessionConfiguration.ephemeral
+        #endif
         settings.httpShouldSetCookies = false
         settings.urlCredentialStorage = nil
         settings.urlCache = nil
         settings.httpMaximumConnectionsPerHost = 6
         settings.timeoutIntervalForRequest = 30
+        #if os(iOS)
+        configuration = settings
+        #else
         settings.timeoutIntervalForResource = 15 * 60
         session = URLSession(configuration: settings, delegate: ResourceRedirects(), delegateQueue: nil)
+        #endif
     }
 
     public func run(to cache: URL, progress: @Sendable (Progress) async -> Void) async throws {
-        // Each download uses a fresh, short-lived session.
+        #if os(iOS)
+        try await Transfers.shared.connect(cache, configuration: configuration)
+        defer { Transfers.shared.stop() }
+        #else
         defer { session.finishTasksAndInvalidate() }
+        #endif
         let fm = FileManager.default
         try fm.createDirectory(at: cache, withIntermediateDirectories: true)
         let version = ResourceProbe.targetVersion
@@ -139,20 +160,28 @@ public struct OfficialResourceDownloader {
         let total = downloads.count
         var verified = 0
         await progress(Progress(verifiedFiles: verified, totalFiles: total))
-        for start in stride(from: 0, to: total, by: 6) {
-            try Task.checkCancellation()
-            let batch = downloads[start..<min(start + 6, total)]
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for request in batch {
-                    group.addTask {
-                        try await save(request.file.url, checksum: request.file.sha1, size: request.file.size,
-                                       maximum: Self.maximumFile, at: request.destination)
-                    }
-                }
-                for try await _ in group {
+        #if os(iOS)
+        // Keep a rolling backlog in the daemon without creating up to 100k tasks.
+        let window = 512
+        #else
+        let window = 6
+        #endif
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (offset, request) in downloads.enumerated() {
+                try Task.checkCancellation()
+                if offset - verified == window {
+                    _ = try await group.next()
                     verified += 1
                     await progress(Progress(verifiedFiles: verified, totalFiles: total))
                 }
+                group.addTask {
+                    try await save(request.file.url, checksum: request.file.sha1, size: request.file.size,
+                                   maximum: Self.maximumFile, at: request.destination)
+                }
+            }
+            for try await _ in group {
+                verified += 1
+                await progress(Progress(verifiedFiles: verified, totalFiles: total))
             }
         }
     }
@@ -215,6 +244,9 @@ public struct OfficialResourceDownloader {
     private func stagedDownload(_ url: URL, atMost size: Int64) async throws -> URL {
         let mirrored = Self.isMirrorEntry(url)
         guard Self.isOfficial(url) || mirrored else { throw Failure.unsupportedSource }
+        #if os(iOS)
+        return try await Transfers.shared.fetch(url, limit: size)
+        #else
         let (file, response) = try await session.download(from: url)
         do {
             guard let http = response as? HTTPURLResponse, let end = http.url, Self.isAllowed(end, mirrored: mirrored) else {
@@ -228,9 +260,18 @@ public struct OfficialResourceDownloader {
             try? FileManager.default.removeItem(at: file)
             throw error
         }
+        #endif
     }
 
-    private func save(
+    static func verifiedInput(_ file: URL, checksum: String, size: Int64?, maximum: Int64,
+                              sha256: String?) throws -> Bool {
+        guard try matches(file, sha1: checksum, size: size, limit: maximum) else { return false }
+        guard let sha256 else { return true }
+        let digest = SHA256.hash(data: try Data(contentsOf: file))
+        return digest.map { String(format: "%02x", Int($0)) }.joined() == sha256
+    }
+
+    func save(
         _ url: URL, checksum: String, size: Int64?, maximum: Int64, at destination: URL,
         sha256: String? = nil
     ) async throws {
@@ -241,16 +282,17 @@ public struct OfficialResourceDownloader {
         }
 
         func verified(_ file: URL) throws -> Bool {
-            guard try Self.matches(file, sha1: checksum, size: size, limit: maximum) else { return false }
-            guard let sha256 else { return true }
-            let digest = SHA256.hash(data: try Data(contentsOf: file))
-            return digest.map { String(format: "%02x", Int($0)) }.joined() == sha256
+            try Self.verifiedInput(file, checksum: checksum, size: size, maximum: maximum, sha256: sha256)
         }
         if try verified(destination) { return }
 
         let fm = FileManager.default
         var selected: URL?
-        if let mirror = Self.domesticMirror(for: url), await mirrorHealth.canTry() {
+        var useMirror = await mirrorHealth.canTry()
+        #if os(iOS)
+        useMirror = await Transfers.shared.preferMirror(for: url, defaultValue: useMirror)
+        #endif
+        if useMirror, let mirror = Self.domesticMirror(for: url) {
             do {
                 let staged = try await stagedDownload(mirror, atMost: size ?? maximum)
                 do {
@@ -258,7 +300,7 @@ public struct OfficialResourceDownloader {
                     selected = staged
                     await mirrorHealth.succeeded()
                 } catch {
-                    try? fm.removeItem(at: staged)
+                    if !Task.isCancelled { try? fm.removeItem(at: staged) }
                     throw error
                 }
             } catch {
@@ -273,12 +315,12 @@ public struct OfficialResourceDownloader {
                 guard try verified(staged) else { throw Failure.checksumMismatch }
                 selected = staged
             } catch {
-                try? fm.removeItem(at: staged)
+                if !Task.isCancelled { try? fm.removeItem(at: staged) }
                 throw error
             }
         }
         guard let temporary = selected else { throw Failure.unexpectedMetadata }
-        defer { try? fm.removeItem(at: temporary) }
+        defer { if !Task.isCancelled { try? fm.removeItem(at: temporary) } }
         let parent = destination.deletingLastPathComponent()
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
         try Task.checkCancellation()
@@ -286,6 +328,146 @@ public struct OfficialResourceDownloader {
             _ = try fm.replaceItemAt(destination, withItemAt: temporary)
         } else {
             try fm.moveItem(at: temporary, to: destination)
+        }
+    }
+}
+
+extension OfficialResourceDownloader {
+    // Never use a server filename, task description or a previous sandbox path.
+    static func inboxFile(for source: URL, in directory: URL) -> URL {
+        let key = SHA256.hash(data: Data(source.absoluteString.utf8))
+            .map { String(format: "%02x", Int($0)) }.joined()
+        return directory.appendingPathComponent(key)
+    }
+
+    static func stage(_ file: URL, response: URLResponse?, source: URL,
+                      directory: URL, limit: Int64) throws -> URL {
+        guard isOfficial(source) || isMirrorEntry(source),
+              let http = response as? HTTPURLResponse, let end = http.url,
+              isAllowed(end, mirrored: isMirrorEntry(source)) else { throw Failure.unsupportedSource }
+        guard (200..<300).contains(http.statusCode) else { throw Failure.httpStatus(http.statusCode) }
+        guard let length = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              Int64(length) <= limit else { throw Failure.invalidLength }
+        let target = inboxFile(for: source, in: directory)
+        try FileManager.default.moveItem(at: file, to: target)
+        return target
+    }
+
+    // The serial delegate queue owns all mutable state. Only save() may
+    // promote inbox bytes after checking the freshly verified manifest.
+    final class Transfers: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        static let shared = Transfers()
+        private let queue: OperationQueue = {
+            let q = OperationQueue()
+            q.maxConcurrentOperationCount = 1
+            return q
+        }()
+        private var session: URLSession!
+        private var directory: URL!
+        private var live: [URL: URLSessionTask] = [:]
+        private var waiting: [URL: CheckedContinuation<URL, Error>] = [:]
+        private var limits: [URL: Int64] = [:]
+        private var staged: [Int: Result<URL, Error>] = [:]
+
+        func connect(_ cache: URL, configuration: URLSessionConfiguration) async throws {
+            let inbox = cache.appendingPathComponent(".incoming", isDirectory: true)
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            await withCheckedContinuation { ready in
+                queue.addOperation { [self] in
+                    directory = inbox
+                    if session == nil {
+                        session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
+                    }
+                    // URLSession dispatches this completion on its delegate queue.
+                    session.getAllTasks { [self] tasks in
+                        for task in tasks {
+                            guard let url = task.originalRequest?.url,
+                                  isOfficial(url) || isMirrorEntry(url),
+                                  task is URLSessionDownloadTask,
+                                  task.state == .running || task.state == .suspended,
+                                  live[url] == nil || live[url] === task else {
+                                task.cancel()
+                                continue
+                            }
+                            live[url] = task
+                            if task.state == .suspended { task.resume() }
+                        }
+                        ready.resume()
+                    }
+                }
+            }
+        }
+
+        func preferMirror(for url: URL, defaultValue: Bool) async -> Bool {
+            await withCheckedContinuation { reply in
+                queue.addOperation { [self] in
+                    func exists(_ source: URL) -> Bool {
+                        live[source] != nil || FileManager.default.fileExists(
+                            atPath: inboxFile(for: source, in: directory).path)
+                    }
+                    let mirror = domesticMirror(for: url)
+                    reply.resume(returning: !exists(url) && (defaultValue || mirror.map(exists) == true))
+                }
+            }
+        }
+
+        func stop() {
+            queue.addOperation { [self] in
+                for task in live.values { task.cancel() }
+                live.removeAll()
+                for waiter in waiting.values { waiter.resume(throwing: CancellationError()) }
+                waiting.removeAll()
+                limits.removeAll()
+            }
+        }
+
+        func fetch(_ url: URL, limit: Int64) async throws -> URL {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    queue.addOperation { [self] in
+                        guard isOfficial(url) || isMirrorEntry(url), waiting[url] == nil else {
+                            continuation.resume(throwing: Failure.unsupportedSource)
+                            return
+                        }
+                        let file = inboxFile(for: url, in: directory)
+                        if live[url] == nil && FileManager.default.fileExists(atPath: file.path) {
+                            continuation.resume(returning: file)
+                            return
+                        }
+                        waiting[url] = continuation
+                        limits[url] = limit
+                        if live[url] == nil {
+                            let task = session.downloadTask(with: url)
+                            live[url] = task
+                            task.resume()
+                        }
+                    }
+                    if Task.isCancelled { stop() }
+                }
+            } onCancel: { self.stop() }
+        }
+
+        func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask,
+                        didFinishDownloadingTo location: URL) {
+            guard let source = task.originalRequest?.url,
+                  live[source] == nil || live[source] === task else { return }
+            staged[task.taskIdentifier] = Result {
+                try stage(location, response: task.response, source: source,
+                          directory: directory, limit: limits[source] ?? maximumFile)
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let result = staged.removeValue(forKey: task.taskIdentifier)
+            guard let source = task.originalRequest?.url, live[source] === task else { return }
+            live[source] = nil
+            limits[source] = nil
+            let waiter = waiting.removeValue(forKey: source)
+            if let error {
+                waiter?.resume(throwing: error)
+            } else {
+                waiter?.resume(with: result ?? .failure(Failure.invalidLength))
+            }
         }
     }
 }
