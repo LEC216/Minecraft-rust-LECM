@@ -1,9 +1,16 @@
 # LECM 项目状态
 
+## 2026-12-23 23:08 · PixelCloud Alpine 兼容服务器镜像
+
+- 用户提供 Runner 15533 平台日志：Alpine Linux 3.18/musl 1.2.4，原 GNU Corretto 25 与 Horizon 程序缺失 glibc 符号，5 次重启失败。加载器不兼容，不是模组或存档损坏。用户明确切回项目一修复。保留原 0.0.22、Horizon 41bdb7d、API11、三个服务端 Hmod、server.properties 和图标逐字节不变。修订 ZIP 将 JDK 换为官方 Alpine x64 Corretto 25.0.5.1.2（SHA256 `2ce3a0fab37f9c6a2232f8b8a672ddb9a0130170144c6b6c49cda779e987f155`），通过包内 Debian GNU libc 2.41-12+deb13u6 独立加载器与库启动原 GNU Horizon 程序，绝不替换宿主 musl。保留普通 GNU/Linux 兼容路径、原 `sh run.sh`、端口和资源校验；独立 Python 入口保留真实控制台 stdin，失去可执行权限时尝试私有临时执行副本。源码脚本保留于 `packaging/pixelcloud-alpine/`，不提交二进制/私密配置/密钥/原始游戏文件，不自动构建。
+- 隔离 Alpine **3.18.12 / musl 1.2.4**：java/javac、Horizon help、三模组 Running、真实官方清单与 114 个依赖库校验和游戏资源生成（实际 Java exporter，退出 0）、原引擎独立 26.3 测试服 Done 2.612s、真实 Minecraft 协议 777 状态读取四次、控制台 stop 保存三个维度并退出 0；权限缺失回退也通过三模组测试。测试世界、EULA、游戏缓存不随 ZIP 发布。最终 ZIP 267,088,340 字节、SHA256 `3d62698717ee26857b916c8e94a42bb0d23b5001320af9e37c296ca2333eeeef`、CRC 通过。仅私下交付，真实 PixelCloud 环境及客户端进服仍待验收；不擅自运行付费服务器。
+- 23:06 用户真机确认 iOS 0.0.22 启动器可以打开，Xcode 26.6 规避 iOS 27 启动闪退已真机通过（仅启动器，不代表游戏/模组全部通过）。用户自行盯 Codemagic，不重复触发。
+- 22:53 安卓 0.0.22 #7 固定签名 APK 构建成功，用户看到链接且不用重复发送；安卓项目已记录并暂停。当前项目为项目一。
+
 ## 2026-12-23 22:25 · iOS 27 启动兼容修复
 
 - 用户实测 0.0.22/22 在 iOS 27.3.1 打开约 0.08 秒即闪退。原始系统 IPS 日志主线程 `EXC_BREAKPOINT` / `SIGTRAP`，栈顶 `___UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption_block_invoke`，经 winit `UIApplicationMain` 进入 UIKit；当前 Info.plist 无 `UIApplicationSceneManifest`，Codemagic 原 `xcode: latest` 使用 Xcode 27 系列。Apple 明确 iOS 27 对最新 SDK 构建的应用强制使用 UIScene 生命周期。崩溃在游戏/模组载入前，非服务器镜像故障。
-- 用户明确切回项目一并选择首轮快速兼容修复。Codemagic 固定 Xcode 26.6，构建前验证 iPhoneOS SDK 为 26.x，IPA 验收对已链接二进制再次检查 Mach-O SDK；保留原 0.0.22/22、包名、引擎、七模组、签名方式、资源和存档。仍只有手动构建，不自动触发或发布。暂时规避 SDK 27 的新要求，并非完成 UIScene 迁移；仍需真实 Codemagic 构建及 iPhone 首次启动复验，后续安排 UIKit/winit UIScene 正式适配。
+- 用户明确切回项目一并选择首轮快速兼容修复。Codemagic 固定 Xcode 26.6，构建前验证 iPhoneOS SDK 为 26.x，IPA 验收对已链接二进制再次检查 Mach-O SDK；保留原 0.0.22/22、包名、引擎、七模组、签名方式、资源和存档。仍只有手动构建，不自动触发或发布。暂时规避 SDK 27 的新要求，并非完成 UIScene 迁移；用户 23:06 确认真实 iPhone 启动器可以打开；后续仍应安排 UIKit/winit UIScene 正式适配并验收实际游戏。
 
 ## 2026-12-23 21:24 · 切换构建平台
 
