@@ -1,0 +1,67 @@
+workflows:
+  lecm-ios-unsigned:
+    name: LECM 0.0.22 四模组整合未签名 IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      vars:
+        RUSTUP_TOOLCHAIN: "1.100.1"
+    scripts:
+      - name: 安装固定 Rust 与 iPhoneOS 工具链
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
+          fi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-ios
+          rustup component add llvm-tools --toolchain "$RUSTUP_TOOLCHAIN"
+          rustc --version
+      - name: 测试 Wasm 沙盒和原生接口
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo test --locked --manifest-path wasm-sandbox/Cargo.toml
+      - name: 测试启动器设置、存储和预装模组
+        script: |
+          set -euo pipefail
+          swift test --package-path Core --filter 'Horizon(GraphicsSettings|TouchSensitivity)Tests|LauncherStorageTests|BundledModSeedTests'
+          bash scripts/test-engine-launch-request.sh
+      - name: 编译完整 iPhoneOS 启动器
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          LECM_DEVICE_PREPARE=1 LECM_ENGINE_MENU_LINK_CHECK=0 LECM_ENGINE_MENU_DISTRIBUTION=1 bash scripts/build-preview.sh
+      - name: 校验 IPA、预装模组和 ZIP
+        script: |
+          set -euo pipefail
+          ipa="dist/LECM-0.0.22-menu-unsigned.ipa"
+          rebuild="dist/LECM-0.0.22-menu-rebuild.zip"
+          wrapped="dist/LECM-0.0.22-menu-unsigned.zip"
+          unzip -tq "$ipa"
+          unzip -tq "$rebuild"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          unzip -q "$ipa" -d "$tmp"
+          app="$tmp/Payload/LECM.app"
+          test -s "$app/LECM"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = dev.lecm.launcher
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = 0.0.22
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 22
+          test "$(xcrun lipo -archs "$app/LECM")" = arm64
+          cmp "$app/BundledMods/SHA256SUMS" iOS/BundledMods/SHA256SUMS
+          (cd "$app/BundledMods" && shasum -a 256 -c SHA256SUMS)
+          test "$(find "$app/BundledMods" -maxdepth 1 -name '*.hmod' -type f | wc -l | tr -d ' ')" = 7
+          rm -f "$wrapped"
+          zip -0 -j "$wrapped" "$ipa"
+          unzip -tq "$wrapped"
+          unzip -p "$wrapped" "$(basename "$ipa")" | cmp - "$ipa"
+          shasum -a 256 "$ipa" "$wrapped" "$rebuild" | tee dist/SHA256SUMS.txt
+    artifacts:
+      - dist/LECM-0.0.22-menu-unsigned.ipa
+      - dist/LECM-0.0.22-menu-unsigned.zip
+      - dist/LECM-0.0.22-menu-rebuild.zip
+      - dist/SHA256SUMS.txt
