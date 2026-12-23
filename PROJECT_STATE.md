@@ -1,5 +1,10 @@
 # LECM 项目状态
 
+## 2026-12-24 00:09 · 项目切换交接
+
+- 实际 PixelCloud Runner 15533 导入 Alpine 修复包后，用户转述平台诊断：init-data 以 UID 1000 运行，三个服务端 Hmod 为 root:0600，初始化失败；尚未进入游戏进程，无法据此判断真实平台 libc 修复是否通过。重新获取已交付 ZIP 并核验 SHA256 完全一致，三个 Hmod 的 ZIP Unix 权限原本均为 0644，horizon-mods 目录为 0755。平台说明它们并非正常 Web UI 上传；建议平台修复三个文件属主为 UID 1000、权限 0644，同时检查后续上传默认权限，保留存档与现有镜像。未收到修复后的开服结果，不重新打包、不擅自启动。服务器真实联机验收仍待确认。
+- 用户于 00:09 明确切换到项目二 LECM-Android；项目一暂停主动源码和构建操作，保留 iOS 启动器真机已打开及服务器待平台验收结论。
+
 ## 2026-12-23 23:08 · PixelCloud Alpine 兼容服务器镜像
 
 - 用户提供 Runner 15533 平台日志：Alpine Linux 3.18/musl 1.2.4，原 GNU Corretto 25 与 Horizon 程序缺失 glibc 符号，5 次重启失败。加载器不兼容，不是模组或存档损坏。用户明确切回项目一修复。保留原 0.0.22、Horizon 41bdb7d、API11、三个服务端 Hmod、server.properties 和图标逐字节不变。修订 ZIP 将 JDK 换为官方 Alpine x64 Corretto 25.0.5.1.2（SHA256 `2ce3a0fab37f9c6a2232f8b8a672ddb9a0130170144c6b6c49cda779e987f155`），通过包内 Debian GNU libc 2.41-12+deb13u6 独立加载器与库启动原 GNU Horizon 程序，绝不替换宿主 musl。保留普通 GNU/Linux 兼容路径、原 `sh run.sh`、端口和资源校验；独立 Python 入口保留真实控制台 stdin，失去可执行权限时尝试私有临时执行副本。源码脚本保留于 `packaging/pixelcloud-alpine/`，不提交二进制/私密配置/密钥/原始游戏文件，不自动构建。
