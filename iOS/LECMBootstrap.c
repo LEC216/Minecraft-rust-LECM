@@ -2,8 +2,11 @@
 #include "../engine-probe/LECMHorizonEntry.h"
 #include <unistd.h>
 
+extern int lecm_swift_activate_audio_session(void);
+
 #if defined(LECM_ENGINE_DIRECT_START)
 int main(void) {
+    (void)lecm_swift_activate_audio_session();
     return lecm_horizon_enter_host_ios();
 }
 #else
@@ -18,6 +21,7 @@ static int ready(void *context) {
 
 static int start_engine(void *context) {
     (void)context;
+    (void)lecm_swift_activate_audio_session();
     return lecm_horizon_enter_ios();
 }
 
