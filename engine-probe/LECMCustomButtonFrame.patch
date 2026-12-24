@@ -1,0 +1,17 @@
+diff --git a/crates/horizon-client-render/src/touch/custom.rs b/crates/horizon-client-render/src/touch/custom.rs
+--- a/crates/horizon-client-render/src/touch/custom.rs
++++ b/crates/horizon-client-render/src/touch/custom.rs
+@@
+             text_button(
+                 b,
+                 a,
+                 rect,
+                 &button.label(),
+                 pressed,
+                 rgba(255, 255, 255, (opacity * 255.0) as u8),
+-                true,
++                // Match built-in text controls such as Offhand and Shield:
++                // always use the visible square frame, not optional theme art.
++                false,
+             );
+*** End Patch
