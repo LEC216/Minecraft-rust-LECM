@@ -1,7 +1,8 @@
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 2ef9c0c..6dd17ec 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
-@@
+@@ -16238,6 +16238,7 @@ impl Game<'_> {
              if self.pad.touch.editor.is_some() {
                  self.pad.touch.cancel_editor();
                  self.settings.touch = self.pad.touch.settings.clone();
@@ -9,7 +10,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
                  self.pause = false;
                  return;
              }
-@@
+@@ -16259,6 +16260,7 @@ impl Game<'_> {
          {
              self.pad.touch.cancel_editor();
              self.settings.touch = self.pad.touch.settings.clone();
@@ -17,10 +18,11 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
              self.pause = false;
              return;
          }
-@@
+@@ -16286,6 +16288,7 @@ impl Game<'_> {
                  }
                  if self.pad.touch.editor.is_none() {
                      self.settings.touch = self.pad.touch.settings.clone();
 +                    let _ = self.pad_back();
                  }
-*** End Patch
+                 if std::mem::take(&mut self.pad.touch.clicked) {
+                     self.audio.play_button_click();
