@@ -1,7 +1,8 @@
 diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index 1e501b8..77c91e3 100644
 --- a/crates/horizon-client/Cargo.toml
 +++ b/crates/horizon-client/Cargo.toml
-@@ -91,6 +91,7 @@ horizon-port-pack = { path = "../horizon-port-pack" }
+@@ -89,6 +89,7 @@ horizon-port-pack = { path = "../horizon-port-pack" }
  image = { version = "0.25", default-features = false, features = ["png"] }
  getrandom = "0.3"
  keyring = { version = "3", features = ["apple-native"] }
@@ -9,49 +10,12 @@ diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
  ureq = { version = "2", default-features = false, features = ["json", "tls"] }
  
  [target.'cfg(target_os = "android")'.dependencies]
-diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
---- a/crates/horizon-client/src/lib.rs
-+++ b/crates/horizon-client/src/lib.rs
-@@ -74,6 +74,8 @@ pub mod item_tooltip;
- pub mod lan;
- pub mod landing;
-+#[cfg(target_os = "ios")]
-+pub mod lecauth;
- pub mod locator_bar;
- pub mod menu;
- pub mod merchant;
-diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
---- a/crates/horizon-client/src/net.rs
-+++ b/crates/horizon-client/src/net.rs
-@@ -604,10 +604,21 @@ fn login(
-             }
-             login::Clientbound::CustomQuery(q) => {
-+                #[cfg(target_os = "ios")]
-+                let payload = if q.channel == crate::lecauth::AUTH_CHANNEL {
-+                    Some(
-+                        crate::lecauth::answer(q.transaction, &q.data)
-+                            .map_err(|err| Reason::plain(format!("LECAuth: {err}")))?,
-+                    )
-+                } else {
-+                    None
-+                };
-+                #[cfg(not(target_os = "ios"))]
-+                let payload = None;
-                 c.send(
-                     &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
-                         transaction: q.transaction,
--                        payload: None,
-+                        payload,
-                     })
-                     .encode(),
-                 )
-                 .map_err(e)?;
-             }
 diff --git a/crates/horizon-client/src/lecauth.rs b/crates/horizon-client/src/lecauth.rs
 new file mode 100644
+index 0000000..d2b3cff
 --- /dev/null
 +++ b/crates/horizon-client/src/lecauth.rs
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,158 @@
 +//! LECAuth client handshake for iOS.
 +//!
 +//! The device key is generated once and kept in the iOS Keychain. The login
@@ -64,7 +28,6 @@ new file mode 100644
 +};
 +use sha2::{Digest, Sha256};
 +use std::fmt;
-+
 +pub const AUTH_CHANNEL: &str = "lecauth:device_proof";
 +const MAGIC: &[u8; 8] = b"LECAUTH\0";
 +const VERSION: u8 = 1;
@@ -74,7 +37,6 @@ new file mode 100644
 +const MAX_CHALLENGE: usize = 1 + 32 + 16 + 32 + 1 + 16;
 +const KEY_SERVICE: &str = "dev.lecm.lecauth";
 +const KEY_NAME: &str = "device-key-pkcs8";
-+
 +#[derive(Debug)]
 +enum Error {
 +    Malformed,
@@ -94,7 +56,6 @@ new file mode 100644
 +        }
 +    }
 +}
-+
 +fn hex(bytes: &[u8]) -> String {
 +    const DIGITS: &[u8; 16] = b"0123456789abcdef";
 +    let mut out = String::with_capacity(bytes.len() * 2);
@@ -117,7 +78,6 @@ new file mode 100644
 +    }
 +    Some(out)
 +}
-+
 +fn keypair() -> Result<Ed25519KeyPair, Error> {
 +    let entry = Entry::new(KEY_SERVICE, KEY_NAME).map_err(|e| Error::Keychain(e.to_string()))?;
 +    match entry.get_password() {
@@ -138,7 +98,6 @@ new file mode 100644
 +        Err(e) => Err(Error::Keychain(e.to_string())),
 +    }
 +}
-+
 +fn binding(challenge: &[u8]) -> Result<[u8; 32], Error> {
 +    if challenge.len() < 49 {
 +        return Err(Error::Malformed);
@@ -149,7 +108,6 @@ new file mode 100644
 +    h.update(&challenge[33..49]);
 +    Ok(h.finalize().into())
 +}
-+
 +fn challenge_ok(challenge: &[u8]) -> bool {
 +    if challenge.len() <= 82
 +        || challenge.len() > MAX_CHALLENGE
@@ -163,7 +121,6 @@ new file mode 100644
 +        && challenge[49..81].iter().any(|b| *b != 0)
 +        && std::str::from_utf8(&challenge[82..]).is_ok()
 +}
-+
 +/// Decode the server query and return the signed wire response.
 +pub fn answer(transaction: i32, data: &[u8]) -> Result<Vec<u8>, Error> {
 +    if transaction < 0 || transaction as u32 != TRANSACTION {
@@ -201,11 +158,9 @@ new file mode 100644
 +    out.extend(signature.as_ref());
 +    Ok(out)
 +}
-+
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
-+
 +    #[test]
 +    fn wire_rejects_malformed_queries() {
 +        assert!(answer(TRANSACTION as i32, &[]).is_err());
@@ -219,3 +174,43 @@ new file mode 100644
 +        assert_eq!(binding(&c).unwrap(), binding(&c).unwrap());
 +    }
 +}
+diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
+index 734472d..ca70f9d 100644
+--- a/crates/horizon-client/src/lib.rs
++++ b/crates/horizon-client/src/lib.rs
+@@ -80,6 +80,8 @@ pub mod item_sync;
+ pub mod item_tooltip;
+ pub mod lan;
+ pub mod landing;
++#[cfg(target_os = "ios")]
++pub mod lecauth;
+ pub mod locator_bar;
+ pub mod menu;
+ pub mod merchant;
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+index f557980..4a6415a 100644
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -649,10 +649,21 @@ fn run(
+                 c.enable_encryption(&secret);
+             }
+             login::Clientbound::CustomQuery(q) => {
++                #[cfg(target_os = "ios")]
++                let payload = if q.channel == crate::lecauth::AUTH_CHANNEL {
++                    Some(
++                        crate::lecauth::answer(q.transaction, &q.data)
++                            .map_err(|err| Reason::plain(format!("LECAuth: {err}")))?,
++                    )
++                } else {
++                    None
++                };
++                #[cfg(not(target_os = "ios"))]
++                let payload = None;
+                 c.send(
+                     &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
+                         transaction: q.transaction,
+-                        payload: None,
++                        payload,
+                     })
+                     .encode(),
+                 )
