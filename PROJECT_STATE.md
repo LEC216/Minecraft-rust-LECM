@@ -137,3 +137,5 @@
 - 在固定 Horizon `41bdb7d` 上运行 `LECM_ENGINE_DIRECT_START=1 ./scripts/check-engine-ios-startup.sh --prepare-combined`，所有补丁均成功应用，随后通过仓库 diff 检查。
 - 当前验证卡点只有云环境没有 `cargo/rustc`，因此尚未完成 Rust 编译；没有把“补丁能应用”冒充成“iOS 包可安装”。
 - LECAuth 客户端内置部分已进入引擎源码链：Keychain 设备密钥、`lecauth:device_proof` 登录查询响应、离线模式挑战绑定接口均已提交。下一步继续做服务器端登录前门禁和实际构建。
+
+- LECAuth 离线绑定一致性测试已补入核心（提交 `d0f0952`）：服务端生成的挑战绑定与 iOS 客户端同域计算后可完成签名验收；仍待实际 cargo/Xcode 编译。
