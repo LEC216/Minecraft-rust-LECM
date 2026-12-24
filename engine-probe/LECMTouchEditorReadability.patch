@@ -1,8 +1,8 @@
 diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-client-render/src/touch/editor.rs
+index e96769a..dfd6436 100644
 --- a/crates/horizon-client-render/src/touch/editor.rs
 +++ b/crates/horizon-client-render/src/touch/editor.rs
-@@
-     pub(super) fn draw_editor(&self, b: &mut HudBatch, a: &HudAtlas) {
+@@ -181,6 +181,16 @@ impl TouchControls {
          let e = self.editor.as_ref().unwrap();
          let (w, h) = (b.width, b.height);
          let text = rgba(245, 245, 245, 255);
@@ -17,11 +17,9 @@ diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-c
 +            );
 +        }
          if let Some(selected) = e.selected {
-@@
-     fn draw_custom_editor(&self, b: &mut HudBatch, a: &HudAtlas, e: &Editor) {
-         let (w, h) = (b.width, b.height);
-@@
-         if let Some(i) = e.selected_custom
+             plate(b, a, [0.32, 0.88, 0.36, 0.07], "Remove button", false);
+             let p = self.placement(selected);
+@@ -507,6 +517,14 @@ impl TouchControls {
              && !e.palette
              && !e.key_picker
          {
@@ -34,4 +32,5 @@ diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-c
 +                rgba(0, 0, 0, 235),
 +            );
              let p = self.settings.custom_buttons[i].layouts[self.settings.mode.index()];
-*** End Patch
+             plate(
+                 b,
