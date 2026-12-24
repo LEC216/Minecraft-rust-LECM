@@ -153,3 +153,10 @@
 - 新增 `engine-probe/LECMAuthServer.patch`（提交 `b38cf3a`）：固定 Horizon 服务器在 `try_admit` 前发送 `lecauth:device_proof`，使用设备公钥签名验证，首次绑定昵称与设备，后续设备不匹配拒绝；绑定表只保存公钥并原子替换文件。
 - 补丁包含 Cargo.lock 更新，已在固定 Horizon 41bdb7d 上执行 `cargo check --locked -p horizon-client --no-default-features`，编译通过，仅清理过一个未使用导入警告。
 - 这是源码级服务器接入，尚未替换镜像二进制、未做客户端-服务器真实联机握手；下一步是编译服务端发行二进制、补 iOS 光影目录扫描修复，再重新打包并做联机验收。
+
+## 2026-12-24 · iOS 光影文件夹识别修复
+
+- 用户反馈：光影放入 Shaderpacks 后，游戏内检测不到。
+- 根因确认：固定 Horizon 的 shader catalog 只扫描文件夹和 `.zip`，而启动器原来把 `.hshader` 原扩展名复制进游戏目录；同时同名目标存在时直接跳过，旧包替换也不会生效。
+- 已修复 `iOS/WasmSandboxPanel.swift`（提交 `ec6339f`）：`.hshader` 同步到游戏目录统一转为 `.zip`；同名文件先比较内容，变化时替换，不再保留旧包；保留临时文件原子移动和大小/路径校验。
+- 尚未做 iOS 真机光影列表验收；下一步与 LECAuth 客户端、服务器引擎一起构建测试。
