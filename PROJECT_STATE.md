@@ -147,3 +147,9 @@
 - 配置已按最终要求更新：enable-status=false、enable-query=true、enforce-whitelist=true、simulation-distance=6、view-distance=12、network-compression-threshold=12、online-mode=false、white-list=false。
 - 本地 `sh run.sh --check` 通过，`sh run.sh --check-mods` 显示 galaxy_physics_server、lecadmin_server、lecteleport_server 均 Running。
 - LECAuth 登录前门禁尚未接入服务器宿主，因此没有把它写入本包或宣称已内置；待服务端引擎接线与构建验证后再做下一版镜像。
+
+## 2026-12-24 · LECAuth 服务器登录前门禁补丁
+
+- 新增 `engine-probe/LECMAuthServer.patch`（提交 `b38cf3a`）：固定 Horizon 服务器在 `try_admit` 前发送 `lecauth:device_proof`，使用设备公钥签名验证，首次绑定昵称与设备，后续设备不匹配拒绝；绑定表只保存公钥并原子替换文件。
+- 补丁包含 Cargo.lock 更新，已在固定 Horizon 41bdb7d 上执行 `cargo check --locked -p horizon-client --no-default-features`，编译通过，仅清理过一个未使用导入警告。
+- 这是源码级服务器接入，尚未替换镜像二进制、未做客户端-服务器真实联机握手；下一步是编译服务端发行二进制、补 iOS 光影目录扫描修复，再重新打包并做联机验收。
