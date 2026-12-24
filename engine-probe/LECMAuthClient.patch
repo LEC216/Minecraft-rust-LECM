@@ -1,0 +1,221 @@
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -91,6 +91,7 @@ horizon-port-pack = { path = "../horizon-port-pack" }
+ image = { version = "0.25", default-features = false, features = ["png"] }
+ getrandom = "0.3"
+ keyring = { version = "3", features = ["apple-native"] }
++ring = "0.17.14"
+ ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+ 
+ [target.'cfg(target_os = "android")'.dependencies]
+diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
+--- a/crates/horizon-client/src/lib.rs
++++ b/crates/horizon-client/src/lib.rs
+@@ -74,6 +74,8 @@ pub mod item_tooltip;
+ pub mod lan;
+ pub mod landing;
++#[cfg(target_os = "ios")]
++pub mod lecauth;
+ pub mod locator_bar;
+ pub mod menu;
+ pub mod merchant;
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -604,10 +604,21 @@ fn login(
+             }
+             login::Clientbound::CustomQuery(q) => {
++                #[cfg(target_os = "ios")]
++                let payload = if q.channel == crate::lecauth::AUTH_CHANNEL {
++                    Some(
++                        crate::lecauth::answer(q.transaction, &q.data)
++                            .map_err(|err| Reason::plain(format!("LECAuth: {err}")))?,
++                    )
++                } else {
++                    None
++                };
++                #[cfg(not(target_os = "ios"))]
++                let payload = None;
+                 c.send(
+                     &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
+                         transaction: q.transaction,
+-                        payload: None,
++                        payload,
+                     })
+                     .encode(),
+                 )
+                 .map_err(e)?;
+             }
+diff --git a/crates/horizon-client/src/lecauth.rs b/crates/horizon-client/src/lecauth.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/lecauth.rs
+@@ -0,0 +1,215 @@
++//! LECAuth client handshake for iOS.
++//!
++//! The device key is generated once and kept in the iOS Keychain. The login
++//! query is answered before the Minecraft login acknowledgement, so a server
++//! can reject an unbound device before the world is admitted.
++use keyring::Entry;
++use ring::{
++    rand::SystemRandom,
++    signature::{Ed25519KeyPair, KeyPair},
++};
++use sha2::{Digest, Sha256};
++use std::fmt;
++
++pub const AUTH_CHANNEL: &str = "lecauth:device_proof";
++const MAGIC: &[u8; 8] = b"LECAUTH\0";
++const VERSION: u8 = 1;
++const TRANSACTION: u32 = 0x4c45_4341;
++const DOMAIN: &[u8] = b"LECAuth\0device-proof\0v1\0";
++const BINDING_DOMAIN: &[u8] = b"LECAuth\0offline-binding\0v1\0";
++const MAX_CHALLENGE: usize = 1 + 32 + 16 + 32 + 1 + 16;
++const KEY_SERVICE: &str = "dev.lecm.lecauth";
++const KEY_NAME: &str = "device-key-pkcs8";
++
++#[derive(Debug)]
++enum Error {
++    Malformed,
++    WrongTransaction,
++    Keychain(String),
++    KeyGeneration,
++    KeyDecode,
++}
++impl fmt::Display for Error {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        match self {
++            Self::Malformed => f.write_str("格式错误"),
++            Self::WrongTransaction => f.write_str("事务号错误"),
++            Self::Keychain(e) => write!(f, "Keychain 读取失败: {e}"),
++            Self::KeyGeneration => f.write_str("设备密钥生成失败"),
++            Self::KeyDecode => f.write_str("设备密钥损坏"),
++        }
++    }
++}
++
++fn hex(bytes: &[u8]) -> String {
++    const DIGITS: &[u8; 16] = b"0123456789abcdef";
++    let mut out = String::with_capacity(bytes.len() * 2);
++    for &b in bytes {
++        out.push(DIGITS[(b >> 4) as usize] as char);
++        out.push(DIGITS[(b & 0xf) as usize] as char);
++    }
++    out
++}
++fn unhex(s: &str) -> Option<Vec<u8>> {
++    if s.len() % 2 != 0 {
++        return None;
++    }
++    let mut out = Vec::with_capacity(s.len() / 2);
++    let bytes = s.as_bytes();
++    for i in (0..bytes.len()).step_by(2) {
++        let hi = (bytes[i] as char).to_digit(16)?;
++        let lo = (bytes[i + 1] as char).to_digit(16)?;
++        out.push(((hi << 4) | lo) as u8);
++    }
++    Some(out)
++}
++
++fn keypair() -> Result<Ed25519KeyPair, Error> {
++    let entry = Entry::new(KEY_SERVICE, KEY_NAME).map_err(|e| Error::Keychain(e.to_string()))?;
++    match entry.get_password() {
++        Ok(value) => {
++            let raw = unhex(&value).ok_or(Error::KeyDecode)?;
++            Ed25519KeyPair::from_pkcs8(&raw).map_err(|_| Error::KeyDecode)
++        }
++        Err(keyring::Error::NoEntry) => {
++            let rng = SystemRandom::new();
++            let generated =
++                Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| Error::KeyGeneration)?;
++            let value = hex(generated.as_ref());
++            entry
++                .set_password(&value)
++                .map_err(|e| Error::Keychain(e.to_string()))?;
++            Ed25519KeyPair::from_pkcs8(generated.as_ref()).map_err(|_| Error::KeyGeneration)
++        }
++        Err(e) => Err(Error::Keychain(e.to_string())),
++    }
++}
++
++fn binding(challenge: &[u8]) -> Result<[u8; 32], Error> {
++    if challenge.len() < 49 {
++        return Err(Error::Malformed);
++    }
++    let mut h = Sha256::new();
++    h.update(BINDING_DOMAIN);
++    h.update(&challenge[1..33]);
++    h.update(&challenge[33..49]);
++    Ok(h.finalize().into())
++}
++
++fn challenge_ok(challenge: &[u8]) -> bool {
++    if challenge.len() <= 82
++        || challenge.len() > MAX_CHALLENGE
++        || challenge[0] != VERSION
++        || challenge.len() != 82 + challenge[81] as usize
++    {
++        return false;
++    }
++    challenge[1..33].iter().any(|b| *b != 0)
++        && challenge[33..49].iter().any(|b| *b != 0)
++        && challenge[49..81].iter().any(|b| *b != 0)
++        && std::str::from_utf8(&challenge[82..]).is_ok()
++}
++
++/// Decode the server query and return the signed wire response.
++pub fn answer(transaction: i32, data: &[u8]) -> Result<Vec<u8>, Error> {
++    if transaction < 0 || transaction as u32 != TRANSACTION {
++        return Err(Error::WrongTransaction);
++    }
++    if data.len() < 15
++        || data.len() > 15 + MAX_CHALLENGE
++        || &data[..8] != MAGIC
++        || data[8] != VERSION
++    {
++        return Err(Error::Malformed);
++    }
++    let tx = u32::from_be_bytes(data[9..13].try_into().map_err(|_| Error::Malformed)?);
++    let size = u16::from_be_bytes(data[13..15].try_into().map_err(|_| Error::Malformed)?) as usize;
++    if tx != TRANSACTION || size == 0 || size + 15 != data.len() {
++        return Err(Error::Malformed);
++    }
++    let challenge = &data[15..];
++    if challenge.len() != size || !challenge_ok(challenge) {
++        return Err(Error::Malformed);
++    }
++    let key = keypair()?;
++    let bind = binding(challenge)?;
++    let mut message = Vec::with_capacity(DOMAIN.len() + challenge.len() + bind.len());
++    message.extend(DOMAIN);
++    message.extend(challenge);
++    message.extend(bind);
++    let signature = key.sign(&message);
++    let public_key: &[u8] = key.public_key().as_ref();
++    let mut out = Vec::with_capacity(8 + 1 + 4 + 32 + 64);
++    out.extend(MAGIC);
++    out.push(VERSION);
++    out.extend(TRANSACTION.to_be_bytes());
++    out.extend(public_key);
++    out.extend(signature.as_ref());
++    Ok(out)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn wire_rejects_malformed_queries() {
++        assert!(answer(TRANSACTION as i32, &[]).is_err());
++        assert!(answer(TRANSACTION as i32 + 1, &[]).is_err());
++    }
++    #[test]
++    fn challenge_binding_is_stable() {
++        let mut c = vec![1; 98];
++        c[81] = 16;
++        assert!(challenge_ok(&c));
++        assert_eq!(binding(&c).unwrap(), binding(&c).unwrap());
++    }
++}
