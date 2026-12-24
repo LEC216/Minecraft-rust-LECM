@@ -1,7 +1,24 @@
+import AVFoundation
 import Foundation
 import Metal
 import SwiftUI
 import UIKit
+
+/// Activate the iOS playback session before Horizon/CPAL creates its output stream.
+/// Without this, the first-generation LECM build can run silently even though the
+/// engine has the audio feature and the sound assets are present.
+@_cdecl("lecm_swift_activate_audio_session")
+func lecmSwiftActivateAudioSession() -> Int32 {
+    let session = AVAudioSession.sharedInstance()
+    do {
+        try session.setCategory(.playback, mode: .game, options: [.mixWithOthers, .allowBluetoothA2DP])
+        try session.setActive(true, options: [])
+        return 1
+    } catch {
+        NSLog("LECM audio session activation failed: %@", String(describing: error))
+        return 0
+    }
+}
 
 #if !LECM_ENGINE_COLD_START && !LECM_ENGINE_DIRECT_START
 @main
