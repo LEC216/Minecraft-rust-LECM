@@ -64,6 +64,8 @@ git -C "$source" apply --check --whitespace=error "$root/engine-probe/LECAdmin.p
 git -C "$source" apply --whitespace=error "$root/engine-probe/LECAdmin.patch"
 git -C "$source" apply --check --whitespace=error "$root/engine-probe/GalaxyPhysics.patch"
 git -C "$source" apply --whitespace=error "$root/engine-probe/GalaxyPhysics.patch"
+git -C "$source" apply --check --whitespace=error "$root/engine-probe/HorizonStatusDirect.patch"
+git -C "$source" apply --whitespace=error "$root/engine-probe/HorizonStatusDirect.patch"
 git -C "$source" diff --check
 
 if command -v rustc >/dev/null; then
