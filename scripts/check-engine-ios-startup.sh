@@ -50,6 +50,8 @@ if [[ "${LECM_ENGINE_DIRECT_START:-0}" == 1 ]]; then
     git -C "$source" apply "$root/engine-probe/LECMTouchEditorExit.patch"
     git -C "$source" apply --check "$root/engine-probe/LECMTouchKeyboardPicker.patch"
     git -C "$source" apply "$root/engine-probe/LECMTouchKeyboardPicker.patch"
+    git -C "$source" apply --check "$root/engine-probe/LECMCustomButtonFrame.patch"
+    git -C "$source" apply "$root/engine-probe/LECMCustomButtonFrame.patch"
     git -C "$source" apply --check "$root/engine-probe/LECMUnifiedVideo.patch"
     git -C "$source" apply "$root/engine-probe/LECMUnifiedVideo.patch"
     python3 "$root/scripts/apply-engine-ios-direct-launch.py" "$root" "$source"
