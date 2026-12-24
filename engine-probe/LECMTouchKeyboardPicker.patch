@@ -1,35 +1,26 @@
 diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-client-render/src/touch/editor.rs
 --- a/crates/horizon-client-render/src/touch/editor.rs
 +++ b/crates/horizon-client-render/src/touch/editor.rs
-@@
+@@ -114,10 +114,12 @@
+                             e.error = None;
+                         }
                          ToolbarAction::Add => {
 -                            e.palette = !e.palette;
 +                            e.palette = false;
-+                            e.selected = None;
-+                            e.selected_custom = None;
+                             e.selected = None;
+                             e.selected_custom = None;
+-                            e.key_picker = false;
 +                            e.key_picker = true;
 +                            e.raw_keys = true;
 +                            e.key_page = 0;
                              e.drag = None;
                          }
-@@
-         if e.key_picker {
-             if started {
--                if layout::contains([0.15, 0.16, 0.33, 0.06], p) {
--                    e.raw_keys = false;
--                    e.key_page = 0;
--                } else if layout::contains([0.52, 0.16, 0.33, 0.06], p) {
--                    e.raw_keys = true;
--                    e.key_page = 0;
--                } else if layout::contains([0.2, 0.86, 0.18, 0.07], p) {
-+                if layout::contains([0.2, 0.86, 0.18, 0.07], p) {
-                     e.key_page = e.key_page.saturating_sub(1);
-                 } else if layout::contains([0.41, 0.777, 0.18, 0.065], p) {
+                         ToolbarAction::Toggle => e.toolbar_open = !e.toolbar_open,
+@@ -447,18 +449,22 @@
                      e.key_picker = false;
-                 } else if layout::contains([0.62, 0.777, 0.18, 0.065], p) {
--                    e.key_page = (e.key_page + 1)
+                 } else if layout::contains(KEY_NEXT, p) {
+                     e.key_page = (e.key_page + 1)
 -                        .min(super::custom::choices(e.raw_keys).len().saturating_sub(1) / 8);
-+                    e.key_page = (e.key_page + 1)
 +                        .min(super::custom::choices(true).len().saturating_sub(1) / 24);
                  } else {
 -                    for (i, (token, _)) in super::custom::choices(e.raw_keys)
@@ -45,8 +36,6 @@ diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-c
 -                            && let Some(index) = e.selected_custom
 -                        {
 -                            self.settings.custom_buttons[index].key = token;
--                            e.key_picker = false;
--                            break;
 +                        if layout::contains(key_rect(i), p) {
 +                            if let Some(index) = e.selected_custom {
 +                                self.settings.custom_buttons[index].key = token;
@@ -55,19 +44,11 @@ diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-c
 +                                self.settings.custom_buttons.push(CustomButton::new(token, index));
 +                                e.selected_custom = Some(index);
 +                            }
-+                            e.key_picker = false;
-+                            break;
+                             e.key_picker = false;
+                             break;
                          }
-                     }
-                 }
-@@
-         if e.key_picker {
-             b.fill(
-                 a,
-                 w * 0.12,
-                 h * 0.14,
-                 w * 0.76,
-                 h * 0.81,
+@@ -667,12 +673,11 @@
+                 h * 0.71,
                  rgba(15, 15, 15, 250),
              );
 -            plate(b, a, [0.15, 0.16, 0.33, 0.06], "Game action", !e.raw_keys);
@@ -83,14 +64,3 @@ diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-c
                  .enumerate()
              {
                  plate(b, a, key_rect(i), label, false);
-             }
-@@
- fn key_rect(i: usize) -> [f32; 4] {
--    [0.15, 0.25 + i as f32 * 0.072, 0.7, 0.06]
-+    [
-+        0.16 + (i % 3) as f32 * 0.23,
-+        0.25 + (i / 3) as f32 * 0.075,
-+        0.20,
-+        0.06,
-+    ]
- }
