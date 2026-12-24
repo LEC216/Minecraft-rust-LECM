@@ -1,0 +1,8 @@
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@
+-    let mut c = Connection::connect_server(&host, port, timeout).map_err(|e| e.to_string())?;
++    // Status pings must not wait on Minecraft SRV resolution. The launcher
++    // already has an explicit host:port and the UI query has a short timeout.
++    let mut c = Connection::connect(&host, port, timeout).map_err(|e| e.to_string())?;
