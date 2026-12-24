@@ -51,20 +51,23 @@ index 2ef9c0c..111210c 100644
                      .health_hud
                      .left_height
 diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
-index 46baa42..f0f88db 100644
+index 46baa42..0584ab8 100644
 --- a/crates/horizon-client/src/game/remote.rs
 +++ b/crates/horizon-client/src/game/remote.rs
-@@ -10348,3 +10348,10 @@ mod tests {
-         }
+@@ -195,6 +195,13 @@ impl ChatTrust {
      }
  }
-+
+ 
 +#[cfg(feature = "mods")]
 +impl Remote {
 +    pub(super) fn synced_saturation(&self) -> Option<f32> {
 +        self.flash_on_set_health.then_some(self.health.2)
 +    }
 +}
++
+ /// Streaming needs a generator; a server world never generates.
+ struct NoTerrain;
+ impl ChunkGenerator for NoTerrain {
 diff --git a/crates/horizon-client/src/game/stations.rs b/crates/horizon-client/src/game/stations.rs
 index 0c2026e..e33ea53 100644
 --- a/crates/horizon-client/src/game/stations.rs
