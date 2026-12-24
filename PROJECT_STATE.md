@@ -1,3 +1,10 @@
+## 2026-12-24 14:02 · 官方服务器查询卡住
+
+- 用户反馈：iOS 启动器主页「LECM 官方服务器」在线人数一直显示「查询中…」。
+- 根因定位：状态查询调用 Horizon `net::ping` 的 `Connection::connect_server`，会先进行 Minecraft SRV 解析；SRV/DNS 阻塞时 Swift 查询任务永远等不到返回，界面无法切到「暂无数据」。
+- 已新增 `engine-probe/HorizonStatusDirect.patch`，让状态查询使用明确的 host:port 直连，不走 SRV；并接入 `scripts/check-engine-ios-startup.sh`。
+- 提交：`c623d7e`、`04fecb6`。当前源码修复已提交，尚未构建 iOS IPA/真机验证；下一步与全局无声音修复一起构建测试。
+
 ## 2026-12-24 13:53 · 全局无声音修复
 
 - 用户反馈：游戏从最开始就完全没有声音，不是服务器专属问题。
