@@ -125,3 +125,8 @@
 - 新增 `engine-probe/LECMAuthClient.patch`（提交 `972e276`）：iOS Horizon 客户端在登录阶段识别 `lecauth:device_proof`，从 iOS Keychain 生成/读取设备 Ed25519 密钥，验证挑战格式并返回签名和公钥；不调用系统输入法，不把密钥写入普通文件。
 - `scripts/check-engine-ios-startup.sh` 已接入该补丁（提交 `0b77584`），仅在 combined Horizon 构建链应用。
 - 当前仍未完成：服务器端登录前门禁、离线模式的可靠传输绑定、iOS 构建与真机登录验收。客户端补丁尚未声称可用，下一步继续补齐服务端协议和构建验证。
+
+## 2026-12-24 · LECAuth 离线模式兼容接口
+
+- LECAuth 核心新增 `TransportBinding::from_offline_challenge`（LECAuth 提交 `9191fc6`），让固定 Horizon 离线模式可以用同一挑战中的服务器/连接标识计算协议绑定，客户端和服务端可继续完成握手。
+- 该接口明确标注：它不是 TLS 或正版在线模式加密的替代品；仍需在服务器宿主登录前门禁中启用，并完成重放/代理边界验证。
