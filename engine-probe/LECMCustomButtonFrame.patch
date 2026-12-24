@@ -1,11 +1,8 @@
 diff --git a/crates/horizon-client-render/src/touch/custom.rs b/crates/horizon-client-render/src/touch/custom.rs
+index 3265081..610e983 100644
 --- a/crates/horizon-client-render/src/touch/custom.rs
 +++ b/crates/horizon-client-render/src/touch/custom.rs
-@@
-             text_button(
-                 b,
-                 a,
-                 rect,
+@@ -181,7 +181,9 @@ impl TouchControls {
                  &button.label(),
                  pressed,
                  rgba(255, 255, 255, (opacity * 255.0) as u8),
@@ -14,4 +11,5 @@ diff --git a/crates/horizon-client-render/src/touch/custom.rs b/crates/horizon-c
 +                // always use the visible square frame, not optional theme art.
 +                false,
              );
-*** End Patch
+         }
+     }
