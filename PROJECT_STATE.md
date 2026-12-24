@@ -139,3 +139,11 @@
 - LECAuth 客户端内置部分已进入引擎源码链：Keychain 设备密钥、`lecauth:device_proof` 登录查询响应、离线模式挑战绑定接口均已提交。下一步继续做服务器端登录前门禁和实际构建。
 
 - LECAuth 离线绑定一致性测试已补入核心（提交 `d0f0952`）：服务端生成的挑战绑定与 iOS 客户端同域计算后可完成签名验收；仍待实际 cargo/Xcode 编译。
+
+## 2026-12-24 · 服务器镜像配置更新包
+
+- 以已验证的 `LECM-0.0.22-PixelCloud-Alpine-API11-Server.zip` 为基线，重新生成配置更新包 `LECM-0.0.22-PixelCloud-Alpine-API11-Server-config-updated.zip`。
+- 新包 SHA256：`c55a9c870757dabfc6dd6b160177361b1a7f1349493ac7b3bca43f377785ce75`，已保存到 Library。聊天附件因 20 MiB 限制未直传，使用 Library 链接交付。
+- 配置已按最终要求更新：enable-status=false、enable-query=true、enforce-whitelist=true、simulation-distance=6、view-distance=12、network-compression-threshold=12、online-mode=false、white-list=false。
+- 本地 `sh run.sh --check` 通过，`sh run.sh --check-mods` 显示 galaxy_physics_server、lecadmin_server、lecteleport_server 均 Running。
+- LECAuth 登录前门禁尚未接入服务器宿主，因此没有把它写入本包或宣称已内置；待服务端引擎接线与构建验证后再做下一版镜像。
