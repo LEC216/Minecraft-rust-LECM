@@ -350,27 +350,33 @@ enum WasmSandboxTest {
                           validName(name, ext: extensionName) else {
                         throw FileFailure.unavailable
                     }
-                    // The pinned scanner only recognizes lowercase .hshader.
-                    let normalized = (name as NSString).deletingPathExtension + "." + extensionName
+                    // Horizon's shader catalog discovers folders and .zip files.
+                    // The launcher inbox also accepts .hshader, so normalize that
+                    // legacy extension to .zip in the game directory.
+                    let normalized = (name as NSString).deletingPathExtension + ".zip"
                     let destination = target.appendingPathComponent(normalized, isDirectory: false)
-                    if manager.fileExists(atPath: destination.path) {
-                        existing += 1
-                        continue
-                    }
                     // Keep archives intact; game validation and activation remain separate.
                     let limit = extensionName == "hshader" ? 16 * 1024 * 1024 : 64 * 1024 * 1024
                     let data = try read(inbox.appendingPathComponent(name, isDirectory: false), limit: limit)
                     guard !data.isEmpty else { throw FileFailure.unavailable }
+                    if manager.fileExists(atPath: destination.path),
+                       let old = try? Data(contentsOf: destination), old == data {
+                        existing += 1
+                        continue
+                    }
                     let stage = target.appendingPathComponent(".shader-import-\(UUID().uuidString)", isDirectory: false)
                     try data.write(to: stage, options: .withoutOverwriting)
                     defer { try? manager.removeItem(at: stage) }
+                    if manager.fileExists(atPath: destination.path) {
+                        try manager.removeItem(at: destination)
+                    }
                     try manager.moveItem(at: stage, to: destination)
                     copied += 1
                 } catch {
                     issues += 1
                 }
             }
-            var status = "已同步 \(copied) 个光影包；同名已有 \(existing) 个，未覆盖。"
+            var status = "已同步 \(copied) 个光影包；同名且未变化 \(existing) 个。"
             if issues > 0 { status += "跳过 \(issues) 个不可读、空或超出大小限制的文件。" }
             return status
         } catch {
