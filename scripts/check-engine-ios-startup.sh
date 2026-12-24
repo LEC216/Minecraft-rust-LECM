@@ -41,6 +41,10 @@ if [[ "$1" == --prepare-combined || "$1" == --prepare-combined-rebuild || "$1" =
     git -C "$source" apply --check --unidiff-zero "$root/engine-probe/HorizonCombinedCargoLock.patch"
     git -C "$source" apply --unidiff-zero "$root/engine-probe/HorizonCombinedCargoLock.patch"
 fi
+if [[ "$1" == --prepare-combined || "$1" == --prepare-combined-rebuild || "$1" == --build-ios-combined ]]; then
+    git -C "$source" apply --check "$root/engine-probe/LECMAuthClient.patch"
+    git -C "$source" apply "$root/engine-probe/LECMAuthClient.patch"
+fi
 if [[ "${LECM_ENGINE_DIRECT_START:-0}" == 1 ]]; then
     [[ "$1" == --prepare-combined || "$1" == --prepare-combined-rebuild || "$1" == --build-ios-combined ]] ||
         { echo 'Direct launcher requires the combined archive.' >&2; exit 2; }
