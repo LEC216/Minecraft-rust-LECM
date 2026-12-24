@@ -10,9 +10,6 @@ diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-c
 +                            e.key_picker = true;
 +                            e.raw_keys = true;
 +                            e.key_page = 0;
-                             e.selected = None;
-                             e.selected_custom = None;
-                             e.key_picker = false;
                              e.drag = None;
                          }
 @@
