@@ -1,0 +1,26 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@
+             if self.pad.touch.editor.is_some() {
+                 self.pad.touch.cancel_editor();
+                 self.settings.touch = self.pad.touch.settings.clone();
++                let _ = self.pad_back();
+                 self.pause = false;
+                 return;
+             }
+@@
+         {
+             self.pad.touch.cancel_editor();
+             self.settings.touch = self.pad.touch.settings.clone();
++            let _ = self.pad_back();
+             self.pause = false;
+             return;
+         }
+@@
+                 }
+                 if self.pad.touch.editor.is_none() {
+                     self.settings.touch = self.pad.touch.settings.clone();
++                    let _ = self.pad_back();
+                 }
+*** End Patch
