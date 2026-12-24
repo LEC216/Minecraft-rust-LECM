@@ -1,0 +1,147 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 671d45d..0c907ee 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1755,6 +1755,7 @@ dependencies = [
+  "open",
+  "png",
+  "pollster",
++ "ring",
+  "rustix 1.1.5",
+  "serde",
+  "serde_json",
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index 1e501b8..74da000 100644
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -43,6 +43,7 @@ bytemuck = { version = "1.24", features = ["derive"] }
+ glam = "0.30"
+ png = "0.18"
+ sha2 = "0.10.9"
++ring = "0.17.14"
+ # Server resource packs are checked and cached by their SHA-1, as vanilla does.
+ sha1 = "0.10"
+ serde = { version = "1", features = ["derive"] }
+diff --git a/crates/horizon-client/src/lan/conn.rs b/crates/horizon-client/src/lan/conn.rs
+index 1be5ed8..edf93de 100644
+--- a/crates/horizon-client/src/lan/conn.rs
++++ b/crates/horizon-client/src/lan/conn.rs
+@@ -792,6 +792,12 @@ fn serve_login(
+         },
+         (None, None) => (offline_uuid(&hello.name), Vec::new()),
+     };
++    // LECAuth runs before PlayerList.canPlayerLogin/try_admit. A first login
++    // binds this device key to the trusted name; later devices are rejected.
++    if let Err(reason) = super::lecauth::authenticate(&mut c, &name) {
++        lost(shared, &user, &reason);
++        return Ok(());
++    }
+     // verifyLoginAndFinishConnectionSetup: PlayerList.canPlayerLogin, then
+     // duplicates and a full server.
+     if let Some(reason) = shared.try_admit(address, uuid, &name) {
+diff --git a/crates/horizon-client/src/lan/lecauth.rs b/crates/horizon-client/src/lan/lecauth.rs
+new file mode 100644
+index 0000000..b1712d8
+--- /dev/null
++++ b/crates/horizon-client/src/lan/lecauth.rs
+@@ -0,0 +1,88 @@
++//! LECAuth login-before-world gate for the fixed offline Horizon server.
++//! The binding table contains public keys only. It is deliberately independent
++//! of OP permissions and is checked before Shared::try_admit.
++use horizon_protocol::{connection::Connection, crypto::generate_secret, packets::login};
++use ring::signature::{ED25519, UnparsedPublicKey};
++use sha2::{Digest, Sha256};
++use std::{collections::BTreeMap, fs, io};
++
++const CHANNEL: &str = "lecauth:device_proof";
++const MAGIC: &[u8; 8] = b"LECAUTH\0";
++const VERSION: u8 = 1;
++const TRANSACTION: i32 = 0x4c45_4341;
++const DOMAIN: &[u8] = b"LECAuth\0device-proof\0v1\0";
++const BINDING_DOMAIN: &[u8] = b"LECAuth\0offline-binding\0v1\0";
++const STORE_MAGIC: &[u8; 8] = b"LECAUTH\x01";
++const STORE: &str = "lecauth-bindings.bin";
++
++struct Store { server: [u8; 32], accounts: BTreeMap<String, [u8; 32]> }
++impl Store {
++    fn load() -> Result<Self, String> {
++        match fs::read(STORE) {
++            Ok(b) => Self::decode(&b),
++            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self { server: server_id()?, accounts: BTreeMap::new() }),
++            Err(e) => Err(format!("LECAuth binding store: {e}")),
++        }
++    }
++    fn save(&self) -> Result<(), String> {
++        let tmp = format!("{STORE}.{}.tmp", std::process::id());
++        fs::write(&tmp, self.encode()).map_err(|e| e.to_string())?;
++        fs::rename(&tmp, STORE).map_err(|e| e.to_string())
++    }
++    fn encode(&self) -> Vec<u8> {
++        let mut b = Vec::new(); b.extend(STORE_MAGIC); b.extend(self.server);
++        b.extend((self.accounts.len() as u32).to_be_bytes());
++        for (name, key) in &self.accounts { b.push(name.len() as u8); b.extend(name.as_bytes()); b.extend(key); }
++        b
++    }
++    fn decode(b: &[u8]) -> Result<Self, String> {
++        if b.len() < 44 || &b[..8] != STORE_MAGIC { return Err("LECAuth binding store is invalid".into()); }
++        let server: [u8; 32] = b[8..40].try_into().map_err(|_| "invalid server id")?;
++        let count = u32::from_be_bytes(b[40..44].try_into().unwrap()) as usize;
++        let mut rest = &b[44..]; let mut accounts = BTreeMap::new();
++        for _ in 0..count {
++            let n = *rest.first().ok_or("invalid binding store")? as usize;
++            if !(1..=16).contains(&n) || rest.len() < 1 + n + 32 { return Err("invalid binding store".into()); }
++            let name = std::str::from_utf8(&rest[1..1+n]).map_err(|_| "invalid account")?;
++            let key: [u8; 32] = rest[1+n..1+n+32].try_into().unwrap();
++            accounts.insert(name.to_ascii_lowercase(), key); rest = &rest[1+n+32..];
++        }
++        if !rest.is_empty() { return Err("invalid binding store".into()); }
++        Ok(Self { server, accounts })
++    }
++}
++fn server_id() -> Result<[u8; 32], String> {
++    let a = generate_secret().map_err(|e| e.to_string())?; let b = generate_secret().map_err(|e| e.to_string())?;
++    let mut out = [0; 32]; out[..16].copy_from_slice(&a); out[16..].copy_from_slice(&b); Ok(out)
++}
++fn challenge(store: &Store, account: &str) -> Result<(Vec<u8>, [u8; 16]), String> {
++    let a = generate_secret().map_err(|e| e.to_string())?; let b = generate_secret().map_err(|e| e.to_string())?;
++    let mut connection = [0; 16]; connection.copy_from_slice(&a);
++    let mut nonce = [0; 32]; nonce[..16].copy_from_slice(&a); nonce[16..].copy_from_slice(&b);
++    let mut c = Vec::with_capacity(98); c.push(VERSION); c.extend(store.server); c.extend(connection); c.extend(nonce); c.push(account.len() as u8); c.extend(account.as_bytes()); Ok((c, connection))
++}
++fn response_payload(challenge: &[u8]) -> Vec<u8> {
++    let mut h = Sha256::new(); h.update(BINDING_DOMAIN); h.update(&challenge[1..33]); h.update(&challenge[33..49]); let binding = h.finalize();
++    let mut msg = Vec::with_capacity(DOMAIN.len()+challenge.len()+32); msg.extend(DOMAIN); msg.extend(challenge); msg.extend(binding);
++    let _ = msg; // kept in the caller so the proof transcript is explicit.
++    msg
++}
++fn reject(c: &mut Connection, reason: &str) { let json = format!("{{\"text\":\"LECAuth: {}\"}}", reason.replace('"', "'")); let _ = c.send(&login::Clientbound::Disconnect(login::Disconnect { reason_json: json }).encode()); }
++
++/// Challenge the device before the server admits the profile to the world.
++pub fn authenticate(c: &mut Connection, account: &str) -> Result<(), String> {
++    if c.is_memory() { return Ok(()); }
++    if !(1..=16).contains(&account.len()) || !account.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { reject(c, "invalid account"); return Err("invalid account".into()); }
++    let account = account.to_ascii_lowercase(); let mut store = Store::load()?;
++    let (challenge, _connection) = challenge(&store, &account)?;
++    let mut q = Vec::with_capacity(15 + challenge.len()); q.extend(MAGIC); q.push(VERSION); q.extend(TRANSACTION.to_be_bytes()); q.extend((challenge.len() as u16).to_be_bytes()); q.extend(&challenge);
++    c.send(&login::Clientbound::CustomQuery(login::CustomQuery { transaction: TRANSACTION, channel: CHANNEL.into(), data: q }).encode()).map_err(|e| e.to_string())?;
++    let (id, payload) = c.recv().map_err(|e| e.to_string())?;
++    let answer = match login::Serverbound::decode(id, &payload).map_err(|e| e.to_string())? { login::Serverbound::CustomQueryAnswer(a) if a.transaction == TRANSACTION => a.payload.ok_or("missing proof")?, _ => return Err("unexpected LECAuth response".into()) };
++    if answer.len() != 8 + 1 + 4 + 32 + 64 || &answer[..8] != MAGIC || answer[8] != VERSION || i32::from_be_bytes(answer[9..13].try_into().unwrap()) != TRANSACTION { reject(c, "malformed proof"); return Err("malformed proof".into()); }
++    let key: [u8; 32] = answer[13..45].try_into().unwrap(); let proof = &answer[45..109]; let msg = response_payload(&challenge);
++    UnparsedPublicKey::new(&ED25519, key).verify(&msg, proof).map_err(|_| "invalid proof")?;
++    if let Some(old) = store.accounts.get(&account) { if old != &key { reject(c, "device does not match this name"); return Err("device mismatch".into()); } }
++    else { store.accounts.insert(account, key); store.save()?; }
++    Ok(())
++}
+diff --git a/crates/horizon-client/src/lan/mod.rs b/crates/horizon-client/src/lan/mod.rs
+index b85290d..a4b1a2a 100644
+--- a/crates/horizon-client/src/lan/mod.rs
++++ b/crates/horizon-client/src/lan/mod.rs
+@@ -22,6 +22,7 @@ pub mod far;
+ pub mod forwarding;
+ pub mod guest;
+ pub mod hub;
++pub mod lecauth;
+ pub mod menu;
+ pub mod playerdata;
+ pub mod prediction;
