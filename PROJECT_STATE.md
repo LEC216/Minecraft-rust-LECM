@@ -130,3 +130,10 @@
 
 - LECAuth 核心新增 `TransportBinding::from_offline_challenge`（LECAuth 提交 `9191fc6`），让固定 Horizon 离线模式可以用同一挑战中的服务器/连接标识计算协议绑定，客户端和服务端可继续完成握手。
 - 该接口明确标注：它不是 TLS 或正版在线模式加密的替代品；仍需在服务器宿主登录前门禁中启用，并完成重放/代理边界验证。
+
+## 2026-12-24 · LECAuth 补丁链已通过应用检查
+
+- 已修正引擎补丁链的应用参数：统一使用 `git apply --unidiff-zero`，并规范化官方服务器查询、触控编辑器、按键选择、可读性等补丁格式。
+- 在固定 Horizon `41bdb7d` 上运行 `LECM_ENGINE_DIRECT_START=1 ./scripts/check-engine-ios-startup.sh --prepare-combined`，所有补丁均成功应用，随后通过仓库 diff 检查。
+- 当前验证卡点只有云环境没有 `cargo/rustc`，因此尚未完成 Rust 编译；没有把“补丁能应用”冒充成“iOS 包可安装”。
+- LECAuth 客户端内置部分已进入引擎源码链：Keychain 设备密钥、`lecauth:device_proof` 登录查询响应、离线模式挑战绑定接口均已提交。下一步继续做服务器端登录前门禁和实际构建。
