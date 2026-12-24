@@ -160,3 +160,9 @@
 - 根因确认：固定 Horizon 的 shader catalog 只扫描文件夹和 `.zip`，而启动器原来把 `.hshader` 原扩展名复制进游戏目录；同时同名目标存在时直接跳过，旧包替换也不会生效。
 - 已修复 `iOS/WasmSandboxPanel.swift`（提交 `ec6339f`）：`.hshader` 同步到游戏目录统一转为 `.zip`；同名文件先比较内容，变化时替换，不再保留旧包；保留临时文件原子移动和大小/路径校验。
 - 尚未做 iOS 真机光影列表验收；下一步与 LECAuth 客户端、服务器引擎一起构建测试。
+
+## 2026-12-24 · LECAuth 服务器 release 构建卡点
+
+- 服务器源码补丁 `LECMAuthServer.patch` 的 `cargo check --locked -p horizon-client --no-default-features` 已通过。
+- 两次 release 构建尝试均在 Horizon/Wasmtime 大型依赖编译/链接阶段没有生成 `target/release/horizon-client`，进程输出中没有 Rust 错误；已停止盲目重试，避免继续消耗时间。
+- 当前结论：服务器最终镜像不能交付。需要稳定构建环境或进一步的构建链排查后，才能替换服务器二进制并打包。
