@@ -1,0 +1,37 @@
+diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-client-render/src/touch/editor.rs
+--- a/crates/horizon-client-render/src/touch/editor.rs
++++ b/crates/horizon-client-render/src/touch/editor.rs
+@@
+     pub(super) fn draw_editor(&self, b: &mut HudBatch, a: &HudAtlas) {
+         let e = self.editor.as_ref().unwrap();
+         let (w, h) = (b.width, b.height);
+         let text = rgba(245, 245, 245, 255);
++        if e.selected.is_some() || e.selected_custom.is_some() || e.palette {
++            b.fill(
++                a,
++                w * 0.22,
++                h * 0.18,
++                w * 0.56,
++                h * 0.68,
++                rgba(0, 0, 0, 220),
++            );
++        }
+         if let Some(selected) = e.selected {
+@@
+     fn draw_custom_editor(&self, b: &mut HudBatch, a: &HudAtlas, e: &Editor) {
+         let (w, h) = (b.width, b.height);
+@@
+         if let Some(i) = e.selected_custom
+             && !e.palette
+             && !e.key_picker
+         {
++            b.fill(
++                a,
++                w * 0.27,
++                h * 0.46,
++                w * 0.46,
++                h * 0.46,
++                rgba(0, 0, 0, 235),
++            );
+             let p = self.settings.custom_buttons[i].layouts[self.settings.mode.index()];
+*** End Patch
