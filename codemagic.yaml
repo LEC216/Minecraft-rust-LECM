@@ -77,7 +77,7 @@ workflows:
   lecauth-server-mirror:
     name: LECAuth Horizon 服务器镜像
     instance_type: linux_x4
-    max_build_duration: 180
+    max_build_duration: 120
     environment:
       vars:
         RUSTUP_TOOLCHAIN: "1.95.0"
