@@ -22,6 +22,10 @@ void lecm_swift_enter_launcher(void) {
     if (write(STDOUT_FILENO, "launcher\n", 9) != 9) { abort(); }
 }
 
+int lecm_swift_activate_audio_session(void) {
+    return 0;
+}
+
 int32_t lecm_horizon_enter_ios(void) {
     if (write(STDOUT_FILENO, "engine\n", 7) != 7) { abort(); }
     return 42;
