@@ -108,7 +108,6 @@ workflows:
           git -C horizon-build apply "$CM_BUILD_DIR/engine-probe/LECMAuthServer.patch"
           cd horizon-build
           cargo zigbuild --profile fast --target x86_64-unknown-linux-gnu --locked -p horizon-client --no-default-features --bin horizon-client -j2
-          cargo zigbuild --profile fast --target x86_64-unknown-linux-gnu --locked -p horizon-server --bin horizon-server -j2
           cd "$CM_BUILD_DIR"
       - name: 组装 LECAuth 服务器镜像
         script: |
@@ -116,13 +115,9 @@ workflows:
           root="dist/LECM-LECAuth-server"
           rm -rf dist
           mkdir -p "$root/bin" "$root/horizon-mods" "$root/resources"
-          cp horizon-build/target/x86_64-unknown-linux-gnu/fast/horizon-client "$root/bin/horizon-engine"
           cp horizon-build/target/x86_64-unknown-linux-gnu/fast/horizon-client "$root/bin/horizon-client"
-          cp horizon-build/target/x86_64-unknown-linux-gnu/fast/horizon-server "$root/bin/horizon-server"
           cp packaging/pixelcloud-alpine/run-server.py "$root/"
-          cp packaging/pixelcloud-alpine/prepare.py "$root/"
-          cp packaging/pixelcloud-alpine/jdk25.py "$root/"
-          chmod 755 "$root/bin/"*
+          chmod 755 "$root/bin/horizon-client"
           cp iOS/BundledMods/galaxy_physics_server.hmod "$root/horizon-mods/"
           cp iOS/BundledMods/lecadmin_server.hmod "$root/horizon-mods/"
           cp iOS/BundledMods/lecteleport_server.hmod "$root/horizon-mods/"
@@ -141,29 +136,19 @@ workflows:
           Put the prepared Minecraft 26.3 Horizon resources in this directory.
           On an existing host, preserve its resources directory when replacing the image.
           TXT
-          cat > "$root/server.toml" <<'TOML'
-          [server]
-          motd = "LECM LECAuth Server"
-          port = 25565
-          online_mode = false
-          whitelist = false
-          view_distance = 10
-          simulation_distance = 10
-          [world]
-          name = "LECM_World"
-          seed = "100001081160328852"
-          game_mode = "survival"
-          difficulty = "normal"
-          [engine]
-          path = "bin/horizon-engine"
-          resources = "resources"
-          restart_on_crash = true
-          [properties]
-          allow-flight = true
-          enable-query = true
-          enable-status = true
-          force-gamemode = true
-          TOML
+          cat > "$root/server.properties" <<'PROPS'
+          level-name=LECM_World
+          level-seed=100001081160328852
+          difficulty=normal
+          gamemode=survival
+          force-gamemode=true
+          allow-flight=true
+          enable-query=true
+          enable-status=true
+          online-mode=false
+          white-list=false
+          server-port=25565
+          PROPS
           cat > "$root/README.txt" <<'TXT'
           LECM LECAuth server mirror
 
@@ -178,7 +163,9 @@ workflows:
         script: |
           set -euo pipefail
           unzip -tq dist/LECM-LECAuth-server-mirror.zip
-          unzip -l dist/LECM-LECAuth-server-mirror.zip | grep -E 'bin/horizon-engine|bin/horizon-server|horizon-mods/(galaxy_physics_server|lecadmin_server|lecteleport_server)\\.hmod|run\\.sh|server\\.toml|server-icon\\.png'
+          test ! -e dist/LECM-LECAuth-server/bin/horizon-server
+          test ! -e dist/LECM-LECAuth-server/bin/horizon-engine
+          unzip -l dist/LECM-LECAuth-server-mirror.zip | grep -E 'bin/horizon-client|horizon-mods/(galaxy_physics_server|lecadmin_server|lecteleport_server)\\.hmod|run\\.sh|server\\.properties|server-icon\\.png'
           sha256sum dist/LECM-LECAuth-server-mirror.zip | tee dist/SHA256SUMS.txt
     artifacts:
       - dist/LECM-LECAuth-server-mirror.zip
