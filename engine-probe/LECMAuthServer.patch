@@ -1,8 +1,16 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 671d45d..0c907ee 100644
+index 671d45d12..929befed8 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -1755,6 +1755,7 @@ dependencies = [
+@@ -1746,6 +1746,7 @@ dependencies = [
+  "horizon-world",
+  "image",
+  "keyring",
++ "libc",
+  "log",
+  "miniz_oxide 0.8.9",
+  "naga",
+@@ -1755,6 +1756,7 @@ dependencies = [
   "open",
   "png",
   "pollster",
@@ -11,7 +19,7 @@ index 671d45d..0c907ee 100644
   "serde",
   "serde_json",
 diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
-index 1e501b8..74da000 100644
+index 77c91e305..5efa1d301 100644
 --- a/crates/horizon-client/Cargo.toml
 +++ b/crates/horizon-client/Cargo.toml
 @@ -43,6 +43,7 @@ bytemuck = { version = "1.24", features = ["derive"] }
@@ -22,119 +30,35 @@ index 1e501b8..74da000 100644
  # Server resource packs are checked and cached by their SHA-1, as vanilla does.
  sha1 = "0.10"
  serde = { version = "1", features = ["derive"] }
+@@ -75,6 +76,7 @@ fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
+ [target.'cfg(unix)'.dependencies]
+ # The server thread's CPU time per tick (`HORIZON_SPIKES`, spans.rs).
+ rustix = { version = "1", default-features = false, features = ["std", "time", "process", "fs"] }
++libc = "0.2"
+ 
+ # The clipboard. Not on iOS (UIPasteboard comes later, docs/ios.md).
+ [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 diff --git a/crates/horizon-client/src/lan/conn.rs b/crates/horizon-client/src/lan/conn.rs
-index 1be5ed8..edf93de 100644
+index 1be5ed80b..a9712ed95 100644
 --- a/crates/horizon-client/src/lan/conn.rs
 +++ b/crates/horizon-client/src/lan/conn.rs
-@@ -792,6 +792,12 @@ fn serve_login(
+@@ -792,6 +792,14 @@ fn serve_login(
          },
          (None, None) => (offline_uuid(&hello.name), Vec::new()),
      };
 +    // LECAuth runs before PlayerList.canPlayerLogin/try_admit. A first login
 +    // binds this device key to the trusted name; later devices are rejected.
-+    if let Err(reason) = super::lecauth::authenticate(&mut c, &name) {
-+        lost(shared, &user, &reason);
-+        return Ok(());
++    if !c.is_memory() {
++        if let Err(reason) = super::lecauth::authenticate(&mut c, &name) {
++            lost(shared, &user, &reason);
++            return Ok(());
++        }
 +    }
      // verifyLoginAndFinishConnectionSetup: PlayerList.canPlayerLogin, then
      // duplicates and a full server.
      if let Some(reason) = shared.try_admit(address, uuid, &name) {
-diff --git a/crates/horizon-client/src/lan/lecauth.rs b/crates/horizon-client/src/lan/lecauth.rs
-new file mode 100644
-index 0000000..b1712d8
---- /dev/null
-+++ b/crates/horizon-client/src/lan/lecauth.rs
-@@ -0,0 +1,88 @@
-+//! LECAuth login-before-world gate for the fixed offline Horizon server.
-+//! The binding table contains public keys only. It is deliberately independent
-+//! of OP permissions and is checked before Shared::try_admit.
-+use horizon_protocol::{connection::Connection, crypto::generate_secret, packets::login};
-+use ring::signature::{ED25519, UnparsedPublicKey};
-+use sha2::{Digest, Sha256};
-+use std::{collections::BTreeMap, fs, io};
-+
-+const CHANNEL: &str = "lecauth:device_proof";
-+const MAGIC: &[u8; 8] = b"LECAUTH\0";
-+const VERSION: u8 = 1;
-+const TRANSACTION: i32 = 0x4c45_4341;
-+const DOMAIN: &[u8] = b"LECAuth\0device-proof\0v1\0";
-+const BINDING_DOMAIN: &[u8] = b"LECAuth\0offline-binding\0v1\0";
-+const STORE_MAGIC: &[u8; 8] = b"LECAUTH\x01";
-+const STORE: &str = "lecauth-bindings.bin";
-+
-+struct Store { server: [u8; 32], accounts: BTreeMap<String, [u8; 32]> }
-+impl Store {
-+    fn load() -> Result<Self, String> {
-+        match fs::read(STORE) {
-+            Ok(b) => Self::decode(&b),
-+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self { server: server_id()?, accounts: BTreeMap::new() }),
-+            Err(e) => Err(format!("LECAuth binding store: {e}")),
-+        }
-+    }
-+    fn save(&self) -> Result<(), String> {
-+        let tmp = format!("{STORE}.{}.tmp", std::process::id());
-+        fs::write(&tmp, self.encode()).map_err(|e| e.to_string())?;
-+        fs::rename(&tmp, STORE).map_err(|e| e.to_string())
-+    }
-+    fn encode(&self) -> Vec<u8> {
-+        let mut b = Vec::new(); b.extend(STORE_MAGIC); b.extend(self.server);
-+        b.extend((self.accounts.len() as u32).to_be_bytes());
-+        for (name, key) in &self.accounts { b.push(name.len() as u8); b.extend(name.as_bytes()); b.extend(key); }
-+        b
-+    }
-+    fn decode(b: &[u8]) -> Result<Self, String> {
-+        if b.len() < 44 || &b[..8] != STORE_MAGIC { return Err("LECAuth binding store is invalid".into()); }
-+        let server: [u8; 32] = b[8..40].try_into().map_err(|_| "invalid server id")?;
-+        let count = u32::from_be_bytes(b[40..44].try_into().unwrap()) as usize;
-+        let mut rest = &b[44..]; let mut accounts = BTreeMap::new();
-+        for _ in 0..count {
-+            let n = *rest.first().ok_or("invalid binding store")? as usize;
-+            if !(1..=16).contains(&n) || rest.len() < 1 + n + 32 { return Err("invalid binding store".into()); }
-+            let name = std::str::from_utf8(&rest[1..1+n]).map_err(|_| "invalid account")?;
-+            let key: [u8; 32] = rest[1+n..1+n+32].try_into().unwrap();
-+            accounts.insert(name.to_ascii_lowercase(), key); rest = &rest[1+n+32..];
-+        }
-+        if !rest.is_empty() { return Err("invalid binding store".into()); }
-+        Ok(Self { server, accounts })
-+    }
-+}
-+fn server_id() -> Result<[u8; 32], String> {
-+    let a = generate_secret().map_err(|e| e.to_string())?; let b = generate_secret().map_err(|e| e.to_string())?;
-+    let mut out = [0; 32]; out[..16].copy_from_slice(&a); out[16..].copy_from_slice(&b); Ok(out)
-+}
-+fn challenge(store: &Store, account: &str) -> Result<(Vec<u8>, [u8; 16]), String> {
-+    let a = generate_secret().map_err(|e| e.to_string())?; let b = generate_secret().map_err(|e| e.to_string())?;
-+    let mut connection = [0; 16]; connection.copy_from_slice(&a);
-+    let mut nonce = [0; 32]; nonce[..16].copy_from_slice(&a); nonce[16..].copy_from_slice(&b);
-+    let mut c = Vec::with_capacity(98); c.push(VERSION); c.extend(store.server); c.extend(connection); c.extend(nonce); c.push(account.len() as u8); c.extend(account.as_bytes()); Ok((c, connection))
-+}
-+fn response_payload(challenge: &[u8]) -> Vec<u8> {
-+    let mut h = Sha256::new(); h.update(BINDING_DOMAIN); h.update(&challenge[1..33]); h.update(&challenge[33..49]); let binding = h.finalize();
-+    let mut msg = Vec::with_capacity(DOMAIN.len()+challenge.len()+32); msg.extend(DOMAIN); msg.extend(challenge); msg.extend(binding);
-+    let _ = msg; // kept in the caller so the proof transcript is explicit.
-+    msg
-+}
-+fn reject(c: &mut Connection, reason: &str) { let json = format!("{{\"text\":\"LECAuth: {}\"}}", reason.replace('"', "'")); let _ = c.send(&login::Clientbound::Disconnect(login::Disconnect { reason_json: json }).encode()); }
-+
-+/// Challenge the device before the server admits the profile to the world.
-+pub fn authenticate(c: &mut Connection, account: &str) -> Result<(), String> {
-+    if c.is_memory() { return Ok(()); }
-+    if !(1..=16).contains(&account.len()) || !account.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { reject(c, "invalid account"); return Err("invalid account".into()); }
-+    let account = account.to_ascii_lowercase(); let mut store = Store::load()?;
-+    let (challenge, _connection) = challenge(&store, &account)?;
-+    let mut q = Vec::with_capacity(15 + challenge.len()); q.extend(MAGIC); q.push(VERSION); q.extend(TRANSACTION.to_be_bytes()); q.extend((challenge.len() as u16).to_be_bytes()); q.extend(&challenge);
-+    c.send(&login::Clientbound::CustomQuery(login::CustomQuery { transaction: TRANSACTION, channel: CHANNEL.into(), data: q }).encode()).map_err(|e| e.to_string())?;
-+    let (id, payload) = c.recv().map_err(|e| e.to_string())?;
-+    let answer = match login::Serverbound::decode(id, &payload).map_err(|e| e.to_string())? { login::Serverbound::CustomQueryAnswer(a) if a.transaction == TRANSACTION => a.payload.ok_or("missing proof")?, _ => return Err("unexpected LECAuth response".into()) };
-+    if answer.len() != 8 + 1 + 4 + 32 + 64 || &answer[..8] != MAGIC || answer[8] != VERSION || i32::from_be_bytes(answer[9..13].try_into().unwrap()) != TRANSACTION { reject(c, "malformed proof"); return Err("malformed proof".into()); }
-+    let key: [u8; 32] = answer[13..45].try_into().unwrap(); let proof = &answer[45..109]; let msg = response_payload(&challenge);
-+    UnparsedPublicKey::new(&ED25519, key).verify(&msg, proof).map_err(|_| "invalid proof")?;
-+    if let Some(old) = store.accounts.get(&account) { if old != &key { reject(c, "device does not match this name"); return Err("device mismatch".into()); } }
-+    else { store.accounts.insert(account, key); store.save()?; }
-+    Ok(())
-+}
 diff --git a/crates/horizon-client/src/lan/mod.rs b/crates/horizon-client/src/lan/mod.rs
-index b85290d..a4b1a2a 100644
+index b85290d1f..a4b1a2ab7 100644
 --- a/crates/horizon-client/src/lan/mod.rs
 +++ b/crates/horizon-client/src/lan/mod.rs
 @@ -22,6 +22,7 @@ pub mod far;
@@ -145,3 +69,339 @@ index b85290d..a4b1a2a 100644
  pub mod menu;
  pub mod playerdata;
  pub mod prediction;
+diff --git a/crates/horizon-client/src/lan/lecauth.rs b/crates/horizon-client/src/lan/lecauth.rs
+new file mode 100644
+index 000000000..25299d9c8
+--- /dev/null
++++ b/crates/horizon-client/src/lan/lecauth.rs
+@@ -0,0 +1,330 @@
++//! LECAuth login-before-world gate for the fixed offline Horizon server.
++//! The binding table contains public keys only. It is deliberately independent
++//! of OP permissions and is checked before Shared::try_admit.
++use horizon_protocol::{connection::Connection, crypto::generate_secret, packets::login};
++use ring::signature::{ED25519, UnparsedPublicKey};
++use sha2::{Digest, Sha256};
++use std::{
++    collections::BTreeMap,
++    env,
++    fs::{self, File, OpenOptions},
++    io::{self, Read, Write},
++    path::{Path, PathBuf},
++    sync::{Mutex, OnceLock},
++};
++
++const CHANNEL: &str = "lecauth:device_proof";
++const MAGIC: &[u8; 8] = b"LECAUTH\0";
++const VERSION: u8 = 1;
++const TRANSACTION: i32 = 0x4c45_4341;
++const DOMAIN: &[u8] = b"LECAuth\0device-proof\0v1\0";
++const BINDING_DOMAIN: &[u8] = b"LECAuth\0offline-binding\0v1\0";
++const STORE_MAGIC: &[u8; 8] = b"LECAUTH\x01";
++const STORE: &str = "lecauth-bindings.bin";
++
++static AUTH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
++static STORE_PATH: OnceLock<PathBuf> = OnceLock::new();
++
++fn auth_lock() -> std::sync::MutexGuard<'static, ()> {
++    AUTH_LOCK
++        .get_or_init(|| Mutex::new(()))
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner())
++}
++
++fn store_path() -> &'static Path {
++    STORE_PATH
++        .get_or_init(|| {
++            if let Some(path) = env::var_os("LECAUTH_STORE") {
++                PathBuf::from(path)
++            } else {
++                env::current_dir()
++                    .unwrap_or_else(|_| PathBuf::from("."))
++                    .join(STORE)
++            }
++        })
++        .as_path()
++}
++
++struct Store {
++    server: [u8; 32],
++    accounts: BTreeMap<String, [u8; 32]>,
++}
++
++#[cfg(unix)]
++fn read_store_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
++    use std::os::unix::fs::OpenOptionsExt;
++    let file = match OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NOFOLLOW)
++        .open(path)
++    {
++        Ok(file) => file,
++        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
++        Err(error) => return Err(format!("LECAuth binding store open: {error}")),
++    };
++    use std::os::unix::fs::PermissionsExt;
++    let mode = file
++        .metadata()
++        .map_err(|error| format!("LECAuth binding store metadata: {error}"))?
++        .permissions()
++        .mode()
++        & 0o777;
++    if mode != 0o600 {
++        return Err(format!(
++            "LECAuth binding store must have mode 0600 (found {mode:04o})"
++        ));
++    }
++    let mut bytes = Vec::new();
++    file.take(u64::MAX)
++        .read_to_end(&mut bytes)
++        .map_err(|error| format!("LECAuth binding store read: {error}"))?;
++    Ok(Some(bytes))
++}
++
++#[cfg(not(unix))]
++fn read_store_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
++    match fs::read(path) {
++        Ok(bytes) => Ok(Some(bytes)),
++        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
++        Err(error) => Err(format!("LECAuth binding store: {error}")),
++    }
++}
++
++impl Store {
++    fn load() -> Result<Self, String> {
++        let path = store_path();
++        match read_store_bytes(path)? {
++            Some(bytes) => Self::decode(&bytes),
++            None => {
++                let store = Self {
++                    server: server_id()?,
++                    accounts: BTreeMap::new(),
++                };
++                // Persist the server identity before issuing the first challenge.
++                store.save()?;
++                Ok(store)
++            }
++        }
++    }
++
++    fn save(&self) -> Result<(), String> {
++        let path = store_path();
++        let parent = path.parent().unwrap_or_else(|| Path::new("."));
++        fs::create_dir_all(parent)
++            .map_err(|error| format!("LECAuth binding store directory: {error}"))?;
++        let suffix = generate_secret().map_err(|error| error.to_string())?;
++        let suffix = suffix
++            .iter()
++            .map(|byte| format!("{byte:02x}"))
++            .collect::<String>();
++        let tmp = path.with_file_name(format!(
++            ".{}.{}.tmp",
++            path.file_name().unwrap_or_default().to_string_lossy(),
++            suffix
++        ));
++        let result = (|| {
++            let mut file = OpenOptions::new()
++                .write(true)
++                .create_new(true)
++                .open(&tmp)
++                .map_err(|error| format!("LECAuth binding store temp: {error}"))?;
++            #[cfg(unix)]
++            {
++                use std::os::unix::fs::PermissionsExt;
++                let mut permissions = file
++                    .metadata()
++                    .map_err(|error| format!("LECAuth binding store temp metadata: {error}"))?
++                    .permissions();
++                permissions.set_mode(0o600);
++                file.set_permissions(permissions)
++                    .map_err(|error| format!("LECAuth binding store temp permissions: {error}"))?;
++            }
++            file.write_all(&self.encode())
++                .map_err(|error| format!("LECAuth binding store write: {error}"))?;
++            file.sync_all()
++                .map_err(|error| format!("LECAuth binding store sync: {error}"))?;
++            fs::rename(&tmp, path)
++                .map_err(|error| format!("LECAuth binding store rename: {error}"))?;
++            if let Ok(directory) = File::open(parent) {
++                let _ = directory.sync_all();
++            }
++            Ok(())
++        })();
++        if result.is_err() {
++            let _ = fs::remove_file(&tmp);
++        }
++        result
++    }
++
++    fn encode(&self) -> Vec<u8> {
++        let mut bytes = Vec::new();
++        bytes.extend(STORE_MAGIC);
++        bytes.extend(self.server);
++        bytes.extend((self.accounts.len() as u32).to_be_bytes());
++        for (name, key) in &self.accounts {
++            bytes.push(name.len() as u8);
++            bytes.extend(name.as_bytes());
++            bytes.extend(key);
++        }
++        bytes
++    }
++
++    fn decode(bytes: &[u8]) -> Result<Self, String> {
++        if bytes.len() < 44 || &bytes[..8] != STORE_MAGIC {
++            return Err("LECAuth binding store is invalid".into());
++        }
++        let server: [u8; 32] = bytes[8..40].try_into().map_err(|_| "invalid server id")?;
++        let count = u32::from_be_bytes(
++            bytes[40..44]
++                .try_into()
++                .map_err(|_| "invalid binding count")?,
++        ) as usize;
++        let mut rest = &bytes[44..];
++        let mut accounts = BTreeMap::new();
++        for _ in 0..count {
++            let name_length = *rest.first().ok_or("invalid binding store")? as usize;
++            if !(1..=16).contains(&name_length) || rest.len() < 1 + name_length + 32 {
++                return Err("invalid binding store".into());
++            }
++            let name =
++                std::str::from_utf8(&rest[1..1 + name_length]).map_err(|_| "invalid account")?;
++            let key: [u8; 32] = rest[1 + name_length..1 + name_length + 32]
++                .try_into()
++                .map_err(|_| "invalid device key")?;
++            accounts.insert(name.to_ascii_lowercase(), key);
++            rest = &rest[1 + name_length + 32..];
++        }
++        if !rest.is_empty() {
++            return Err("invalid binding store".into());
++        }
++        Ok(Self { server, accounts })
++    }
++}
++
++fn server_id() -> Result<[u8; 32], String> {
++    let first = generate_secret().map_err(|error| error.to_string())?;
++    let second = generate_secret().map_err(|error| error.to_string())?;
++    let mut output = [0; 32];
++    output[..16].copy_from_slice(&first);
++    output[16..].copy_from_slice(&second);
++    Ok(output)
++}
++
++fn challenge(store: &Store, account: &str) -> Result<(Vec<u8>, [u8; 16]), String> {
++    let first = generate_secret().map_err(|error| error.to_string())?;
++    let second = generate_secret().map_err(|error| error.to_string())?;
++    let mut connection = [0; 16];
++    connection.copy_from_slice(&first);
++    let mut nonce = [0; 32];
++    nonce[..16].copy_from_slice(&first);
++    nonce[16..].copy_from_slice(&second);
++    let mut bytes = Vec::with_capacity(98);
++    bytes.push(VERSION);
++    bytes.extend(store.server);
++    bytes.extend(connection);
++    bytes.extend(nonce);
++    bytes.push(account.len() as u8);
++    bytes.extend(account.as_bytes());
++    Ok((bytes, connection))
++}
++
++fn response_payload(challenge: &[u8]) -> Vec<u8> {
++    let mut hasher = Sha256::new();
++    hasher.update(BINDING_DOMAIN);
++    hasher.update(&challenge[1..33]);
++    hasher.update(&challenge[33..49]);
++    let binding = hasher.finalize();
++    let mut message = Vec::with_capacity(DOMAIN.len() + challenge.len() + 32);
++    message.extend(DOMAIN);
++    message.extend(challenge);
++    message.extend(binding);
++    message
++}
++
++fn reject(connection: &mut Connection, reason: &str) {
++    let json = format!("{{\"text\":\"LECAuth: {}\"}}", reason.replace('"', "'"));
++    let _ = connection
++        .send(&login::Clientbound::Disconnect(login::Disconnect { reason_json: json }).encode());
++}
++
++/// Challenge the device before the server admits the profile to the world.
++pub fn authenticate(connection: &mut Connection, account: &str) -> Result<(), String> {
++    if !(1..=16).contains(&account.len())
++        || !account
++            .bytes()
++            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
++    {
++        reject(connection, "invalid account");
++        return Err("invalid account".into());
++    }
++    let account = account.to_ascii_lowercase();
++    // Only the store read and first server-id creation are serialized. Network I/O
++    // must not hold the global lock, otherwise one slow client blocks all logins.
++    let (challenge_bytes, _connection_id) = {
++        let _guard = auth_lock();
++        let store = Store::load()?;
++        challenge(&store, &account)?
++    };
++    let mut query = Vec::with_capacity(15 + challenge_bytes.len());
++    query.extend(MAGIC);
++    query.push(VERSION);
++    query.extend(TRANSACTION.to_be_bytes());
++    query.extend((challenge_bytes.len() as u16).to_be_bytes());
++    query.extend(&challenge_bytes);
++    connection
++        .send(
++            &login::Clientbound::CustomQuery(login::CustomQuery {
++                transaction: TRANSACTION,
++                channel: CHANNEL.into(),
++                data: query,
++            })
++            .encode(),
++        )
++        .map_err(|error| error.to_string())?;
++    let (id, payload) = connection.recv().map_err(|error| error.to_string())?;
++    let answer =
++        match login::Serverbound::decode(id, &payload).map_err(|error| error.to_string())? {
++            login::Serverbound::CustomQueryAnswer(answer) if answer.transaction == TRANSACTION => {
++                answer.payload.ok_or("missing proof")?
++            }
++            _ => {
++                reject(connection, "unexpected LECAuth response");
++                return Err("unexpected LECAuth response".into());
++            }
++        };
++    if answer.len() != 8 + 1 + 4 + 32 + 64
++        || &answer[..8] != MAGIC
++        || answer[8] != VERSION
++        || i32::from_be_bytes(answer[9..13].try_into().unwrap()) != TRANSACTION
++    {
++        reject(connection, "malformed proof");
++        return Err("malformed proof".into());
++    }
++    let key: [u8; 32] = answer[13..45].try_into().unwrap();
++    let proof = &answer[45..109];
++    let message = response_payload(&challenge_bytes);
++    if UnparsedPublicKey::new(&ED25519, key)
++        .verify(&message, proof)
++        .is_err()
++    {
++        reject(connection, "invalid proof");
++        return Err("invalid proof".into());
++    }
++    let _guard = auth_lock();
++    let mut store = Store::load()?;
++    if store.server != challenge_bytes[1..33] {
++        reject(connection, "server identity changed");
++        return Err("server identity changed".into());
++    }
++    if let Some(old) = store.accounts.get(&account) {
++        if old != &key {
++            reject(connection, "device does not match this name");
++            return Err("device mismatch".into());
++        }
++    } else {
++        store.accounts.insert(account, key);
++        store.save()?;
++    }
++    Ok(())
++}
