@@ -376,7 +376,7 @@ private struct Launcher: View {
                 }
                 #if LECM_DEVICE_PREPARE
                 if download == nil {
-                    Text("已排队的下载可在后台继续。请回到前台完成验证和资源生成，勿强制关闭应用。")
+                    Text("下载在前台运行；切到后台或强制关闭可能暂停。回到前台会继续核验已下载文件。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 #endif
