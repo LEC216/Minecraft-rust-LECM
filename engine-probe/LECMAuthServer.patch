@@ -405,3 +405,18 @@ index 000000000..25299d9c8
 +    }
 +    Ok(())
 +}
+
+
+diff --git a/crates/horizon-threads/src/lib.rs b/crates/horizon-threads/src/lib.rs
+--- a/crates/horizon-threads/src/lib.rs
++++ b/crates/horizon-threads/src/lib.rs
+@@ -123,7 +123,8 @@ fn behind() -> bool {
+-            let param = libc::sched_param { sched_priority: 0 };
++            let mut param: libc::sched_param = std::mem::zeroed();
++            param.sched_priority = 0;
+             libc::sched_setscheduler(0, libc::SCHED_IDLE, &param) == 0
+@@ -144,7 +145,8 @@ fn idle() -> bool {
+-    let param = libc::sched_param { sched_priority: 0 };
++    let mut param: libc::sched_param = std::mem::zeroed();
++    param.sched_priority = 0;
+     // SAFETY: sets the calling thread's own policy (pid 0); `param` lives
