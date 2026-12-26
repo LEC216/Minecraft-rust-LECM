@@ -261,3 +261,9 @@ index 671d45d..1871a45 100644
 + "indexmap",
 +]
 +
+@@ -1747,4 +1747,5 @@ dependencies = [
+  "image",
+  "keyring",
++ "ring",
+  "log",
+  "miniz_oxide 0.8.9",
