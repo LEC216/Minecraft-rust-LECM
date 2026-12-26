@@ -178,7 +178,7 @@ workflows:
         script: |
           set -euo pipefail
           unzip -tq dist/LECM-LECAuth-server-mirror.zip
-          unzip -l dist/LECM-LECAuth-server-mirror.zip | grep -E 'bin/horizon-engine|bin/horizon-server|horizon-mods/(galaxy_physics_server|lecadmin_server|lecteleport_server)\\.hmod|run\\.sh|server\\.toml'
+          unzip -l dist/LECM-LECAuth-server-mirror.zip | grep -E 'bin/horizon-engine|bin/horizon-server|horizon-mods/(galaxy_physics_server|lecadmin_server|lecteleport_server)\\.hmod|run\\.sh|server\\.toml|server-icon\\.png'
           sha256sum dist/LECM-LECAuth-server-mirror.zip | tee dist/SHA256SUMS.txt
     artifacts:
       - dist/LECM-LECAuth-server-mirror.zip
