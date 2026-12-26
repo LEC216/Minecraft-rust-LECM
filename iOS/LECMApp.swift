@@ -11,7 +11,7 @@ import UIKit
 func lecmSwiftActivateAudioSession() -> Int32 {
     let session = AVAudioSession.sharedInstance()
     do {
-        try session.setCategory(.playback, mode: .game, options: [.mixWithOthers, .allowBluetoothA2DP])
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers, .allowBluetoothA2DP])
         try session.setActive(true, options: [])
         return 1
     } catch {
