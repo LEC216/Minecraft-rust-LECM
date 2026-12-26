@@ -1,6 +1,6 @@
 workflows:
   lecm-ios-unsigned:
-    name: LECM 0.0.22 iOS 27 启动兼容测试 IPA
+    name: LECM 0.0.23 iOS 27 启动兼容测试 IPA
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
@@ -44,9 +44,9 @@ workflows:
       - name: 校验 IPA、预装模组和 ZIP
         script: |
           set -euo pipefail
-          ipa="dist/LECM-0.0.22-menu-unsigned.ipa"
-          rebuild="dist/LECM-0.0.22-menu-rebuild.zip"
-          wrapped="dist/LECM-0.0.22-menu-unsigned.zip"
+          ipa="dist/LECM-0.0.23-menu-unsigned.ipa"
+          rebuild="dist/LECM-0.0.23-menu-rebuild.zip"
+          wrapped="dist/LECM-0.0.23-menu-unsigned.zip"
           unzip -tq "$ipa"
           unzip -tq "$rebuild"
           tmp=$(mktemp -d)
@@ -55,8 +55,8 @@ workflows:
           app="$tmp/Payload/LECM.app"
           test -s "$app/LECM"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = dev.lecm.launcher
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = 0.0.22
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 22
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = 0.0.23
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 23
           test "$(xcrun lipo -archs "$app/LECM")" = arm64
           xcrun vtool -show-build "$app/LECM" | tee dist/LECM-linked-sdk.txt
           grep -Eq '^[[:space:]]*sdk[[:space:]]+26([.][0-9]+)+[[:space:]]*$' dist/LECM-linked-sdk.txt
@@ -69,9 +69,9 @@ workflows:
           unzip -p "$wrapped" "$(basename "$ipa")" | cmp - "$ipa"
           shasum -a 256 "$ipa" "$wrapped" "$rebuild" | tee dist/SHA256SUMS.txt
     artifacts:
-      - dist/LECM-0.0.22-menu-unsigned.ipa
-      - dist/LECM-0.0.22-menu-unsigned.zip
-      - dist/LECM-0.0.22-menu-rebuild.zip
+      - dist/LECM-0.0.23-menu-unsigned.ipa
+      - dist/LECM-0.0.23-menu-unsigned.zip
+      - dist/LECM-0.0.23-menu-rebuild.zip
       - dist/SHA256SUMS.txt
 
   lecauth-server-mirror:
