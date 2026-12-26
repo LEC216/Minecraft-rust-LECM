@@ -93,6 +93,7 @@ workflows:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustup default "$RUSTUP_TOOLCHAIN"
           brew install zig || true
+          brew install librsvg
           rustup target add x86_64-unknown-linux-gnu
           cargo install cargo-zigbuild --locked
           rustc --version
@@ -125,6 +126,8 @@ workflows:
           cp iOS/BundledMods/galaxy_physics_server.hmod "$root/horizon-mods/"
           cp iOS/BundledMods/lecadmin_server.hmod "$root/horizon-mods/"
           cp iOS/BundledMods/lecteleport_server.hmod "$root/horizon-mods/"
+          rsvg-convert -w 64 -h 64 "$CM_BUILD_DIR/design/LECM-Ember.svg" -o "$root/server-icon.png"
+          test -s "$root/server-icon.png"
           cat > "$root/run.sh" <<'SH'
           #!/bin/sh
           set -eu
