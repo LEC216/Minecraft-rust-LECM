@@ -451,8 +451,8 @@ extension OfficialResourceDownloader {
                         newRequest request: URLRequest,
                         completionHandler: @escaping (URLRequest?) -> Void) {
             let original = task.originalRequest?.url
-            let mirrored = original.map(Self.isMirrorEntry) == true
-            let allowed = request.url.map { Self.isAllowed($0, mirrored: mirrored) } == true
+            let mirrored = original.map(OfficialResourceDownloader.isMirrorEntry) == true
+            let allowed = request.url.map { OfficialResourceDownloader.isAllowed($0, mirrored: mirrored) } == true
             completionHandler(allowed ? request : nil)
         }
 
