@@ -94,7 +94,7 @@ workflows:
           rustup default "$RUSTUP_TOOLCHAIN"
           brew install zig || true
           brew install librsvg
-          rustup target add x86_64-unknown-linux-gnu
+          rustup target add x86_64-unknown-linux-musl
           cargo install cargo-zigbuild --locked
           rustc --version
           zig version
@@ -107,7 +107,7 @@ workflows:
           git -C horizon-build checkout 41bdb7d7c8aa518970ffbe54736bea37b8337c68
           git -C horizon-build apply "$CM_BUILD_DIR/engine-probe/LECMAuthServer.patch"
           cd horizon-build
-          cargo zigbuild --profile fast --target x86_64-unknown-linux-gnu --locked -p horizon-client --no-default-features --bin horizon-client -j2
+          cargo zigbuild --profile fast --target x86_64-unknown-linux-musl --locked -p horizon-client --no-default-features --bin horizon-client -j2
           cd "$CM_BUILD_DIR"
       - name: 组装 LECAuth 服务器镜像
         script: |
@@ -115,8 +115,13 @@ workflows:
           root="dist/LECM-LECAuth-server"
           rm -rf dist
           mkdir -p "$root/bin" "$root/horizon-mods" "$root/resources"
-          cp horizon-build/target/x86_64-unknown-linux-gnu/fast/horizon-client "$root/bin/horizon-client"
-          cp packaging/pixelcloud-alpine/run-server.py "$root/"
+          cp horizon-build/target/x86_64-unknown-linux-musl/fast/horizon-client "$root/bin/horizon-client"
+          mkdir -p "$root/runtime/java25"
+          jdk_archive="$CM_BUILD_DIR/corretto-25-alpine.tar.gz"
+          curl --fail --location --retry 3 -o "$jdk_archive" "https://corretto.aws/downloads/resources/25.0.5.1.2/amazon-corretto-25.0.5.1.2-alpine-linux-x64.tar.gz"
+          echo "2ce3a0fab37f9c6a2232f8b8a672ddb9a0130170144c6b6c49cda779e987f155  $jdk_archive" | shasum -a 256 -c -
+          tar -xzf "$jdk_archive" --strip-components=1 -C "$root/runtime/java25"
+          rm -f "$jdk_archive"
           chmod 755 "$root/bin/horizon-client"
           cp iOS/BundledMods/galaxy_physics_server.hmod "$root/horizon-mods/"
           cp iOS/BundledMods/lecadmin_server.hmod "$root/horizon-mods/"
@@ -129,7 +134,14 @@ workflows:
           cd "$(dirname "$0")"
           port=${SERVER_PORT:-${PORT:-25565}}
           resources=${HORIZON_RESOURCES:-"$PWD/resources"}
-          exec python3 run-server.py "$resources" "$port" ""
+          export JAVA_HOME="$PWD/runtime/java25"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          set -- "$PWD/bin/horizon-client" --resources "$resources" --dedicated --nogui --port "$port"
+          for mod in "$PWD"/horizon-mods/*.hmod; do
+            [ -f "$mod" ] || continue
+            set -- "$@" --dev-mod "$mod"
+          done
+          exec "$@"
           SH
           chmod 755 "$root/run.sh"
           cat > "$root/resources/README.txt" <<'TXT'
@@ -165,6 +177,8 @@ workflows:
           unzip -tq dist/LECM-LECAuth-server-mirror.zip
           test ! -e dist/LECM-LECAuth-server/bin/horizon-server
           test ! -e dist/LECM-LECAuth-server/bin/horizon-engine
+          test -x dist/LECM-LECAuth-server/bin/horizon-client
+          test -x dist/LECM-LECAuth-server/runtime/java25/bin/java
           unzip -l dist/LECM-LECAuth-server-mirror.zip | grep -E 'bin/horizon-client|horizon-mods/(galaxy_physics_server|lecadmin_server|lecteleport_server)\\.hmod|run\\.sh|server\\.properties|server-icon\\.png'
           sha256sum dist/LECM-LECAuth-server-mirror.zip | tee dist/SHA256SUMS.txt
     artifacts:
