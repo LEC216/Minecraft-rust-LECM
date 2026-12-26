@@ -76,9 +76,10 @@ workflows:
 
   lecauth-server-mirror:
     name: LECAuth Horizon 服务器镜像
-    instance_type: linux_x2
+    instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
+      xcode: "26.6"
       vars:
         RUSTUP_TOOLCHAIN: "1.95.0"
     scripts:
@@ -91,7 +92,11 @@ workflows:
           fi
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustup default "$RUSTUP_TOOLCHAIN"
+          brew install zig || true
+          rustup target add x86_64-unknown-linux-gnu
+          cargo install cargo-zigbuild --locked
           rustc --version
+          zig version
       - name: 编译带 LECAuth 的 Horizon 服务端
         script: |
           set -euo pipefail
@@ -101,8 +106,8 @@ workflows:
           git -C horizon-build checkout 41bdb7d7c8aa518970ffbe54736bea37b8337c68
           git -C horizon-build apply "$CM_BUILD_DIR/engine-probe/LECMAuthServer.patch"
           cd horizon-build
-          cargo build --profile fast --locked -p horizon-client --no-default-features --bin horizon-client -j2
-          cargo build --profile fast --locked -p horizon-server --bin horizon-server -j2
+          cargo zigbuild --profile fast --target x86_64-unknown-linux-gnu --locked -p horizon-client --no-default-features --bin horizon-client -j2
+          cargo zigbuild --profile fast --target x86_64-unknown-linux-gnu --locked -p horizon-server --bin horizon-server -j2
           cd "$CM_BUILD_DIR"
       - name: 组装 LECAuth 服务器镜像
         script: |
@@ -110,8 +115,8 @@ workflows:
           root="dist/LECM-LECAuth-server"
           rm -rf dist
           mkdir -p "$root/bin" "$root/horizon-mods" "$root/resources"
-          cp horizon-build/target/fast/horizon-client "$root/bin/horizon-engine"
-          cp horizon-build/target/fast/horizon-server "$root/bin/horizon-server"
+          cp horizon-build/target/x86_64-unknown-linux-gnu/fast/horizon-client "$root/bin/horizon-engine"
+          cp horizon-build/target/x86_64-unknown-linux-gnu/fast/horizon-server "$root/bin/horizon-server"
           chmod 755 "$root/bin/"*
           cp iOS/BundledMods/galaxy_physics_server.hmod "$root/horizon-mods/"
           cp iOS/BundledMods/lecadmin_server.hmod "$root/horizon-mods/"
