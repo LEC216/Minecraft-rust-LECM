@@ -446,6 +446,16 @@ extension OfficialResourceDownloader {
             } onCancel: { self.stop() }
         }
 
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            let original = task.originalRequest?.url
+            let mirrored = original.map(Self.isMirrorEntry) == true
+            let allowed = request.url.map { Self.isAllowed($0, mirrored: mirrored) } == true
+            completionHandler(allowed ? request : nil)
+        }
+
         func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask,
                         didFinishDownloadingTo location: URL) {
             guard let source = task.originalRequest?.url,
