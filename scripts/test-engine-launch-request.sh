@@ -32,6 +32,10 @@ cat > "$temp/direct-host.c" <<'C'
 #include "LECMHorizonEntry.h"
 #include <stdio.h>
 
+int lecm_swift_activate_audio_session(void) {
+    return 0;
+}
+
 int32_t lecm_horizon_enter_host_ios(void) {
     puts("direct-host");
     return 37;
