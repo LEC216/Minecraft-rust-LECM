@@ -73,3 +73,92 @@ workflows:
       - dist/LECM-0.0.22-menu-unsigned.zip
       - dist/LECM-0.0.22-menu-rebuild.zip
       - dist/SHA256SUMS.txt
+
+  lecauth-server-mirror:
+    name: LECAuth Horizon 服务器镜像
+    instance_type: linux_x4
+    max_build_duration: 180
+    environment:
+      vars:
+        RUSTUP_TOOLCHAIN: "1.95.0"
+    scripts:
+      - name: 安装 Rust
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
+          fi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup default "$RUSTUP_TOOLCHAIN"
+          rustc --version
+      - name: 编译带 LECAuth 的 Horizon 服务端
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rm -rf horizon-build
+          git clone --filter=blob:none --no-checkout https://github.com/Jotspot/horizon-ios.git horizon-build
+          git -C horizon-build checkout 41bdb7d7c8aa518970ffbe54736bea37b8337c68
+          git -C horizon-build apply "$CM_BUILD_DIR/engine-probe/LECMAuthServer.patch"
+          cd horizon-build
+          cargo build --profile fast --locked -p horizon-client --no-default-features --bin horizon-client -j2
+          cargo build --profile fast --locked -p horizon-server --bin horizon-server -j2
+          cd "$CM_BUILD_DIR"
+      - name: 组装 LECAuth 服务器镜像
+        script: |
+          set -euo pipefail
+          root="dist/LECM-LECAuth-server"
+          rm -rf dist
+          mkdir -p "$root/bin" "$root/horizon-mods" "$root/resources"
+          cp horizon-build/target/fast/horizon-client "$root/bin/horizon-engine"
+          cp horizon-build/target/fast/horizon-server "$root/bin/horizon-server"
+          chmod 755 "$root/bin/"*
+          cp iOS/BundledMods/galaxy_physics_server.hmod "$root/horizon-mods/"
+          cp iOS/BundledMods/lecadmin_server.hmod "$root/horizon-mods/"
+          cp iOS/BundledMods/lecteleport_server.hmod "$root/horizon-mods/"
+          cp packaging/pixelcloud-alpine/run.sh "$root/"
+          cp packaging/pixelcloud-alpine/run-server.py "$root/"
+          cp packaging/pixelcloud-alpine/prepare.py "$root/"
+          cp packaging/pixelcloud-alpine/jdk25.py "$root/"
+          cat > "$root/server.toml" <<'TOML'
+          [server]
+          motd = "LECM LECAuth Server"
+          port = 25565
+          online_mode = false
+          whitelist = false
+          view_distance = 10
+          simulation_distance = 10
+          [world]
+          name = "LECM_World"
+          seed = "100001081160328852"
+          game_mode = "survival"
+          difficulty = "normal"
+          [engine]
+          path = "bin/horizon-engine"
+          resources = "resources"
+          restart_on_crash = true
+          [properties]
+          allow-flight = true
+          enable-query = true
+          enable-status = true
+          force-gamemode = true
+          TOML
+          cat > "$root/README.txt" <<'TXT'
+          LECM LECAuth server mirror
+
+          This image contains the Horizon engine with LECAuth login-before-world binding,
+          plus the three LECM server mods. Put the prepared Minecraft 26.3 Horizon resources
+          in ./resources before starting, or run ./run.sh --prepare-only on a host with Java 25.
+          Start with: ./run.sh
+          Port: SERVER_PORT (default 25565)
+          TXT
+          (cd "$root" && zip -9 -r "../LECM-LECAuth-server-mirror.zip" .)
+      - name: 校验镜像
+        script: |
+          set -euo pipefail
+          unzip -tq dist/LECM-LECAuth-server-mirror.zip
+          unzip -l dist/LECM-LECAuth-server-mirror.zip | grep -E 'bin/horizon-engine|bin/horizon-server|horizon-mods/(galaxy_physics_server|lecadmin_server|lecteleport_server)\\.hmod|run\\.sh|server\\.toml'
+          sha256sum dist/LECM-LECAuth-server-mirror.zip | tee dist/SHA256SUMS.txt
+    artifacts:
+      - dist/LECM-LECAuth-server-mirror.zip
+      - dist/SHA256SUMS.txt
