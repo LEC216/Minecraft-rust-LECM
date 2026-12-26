@@ -121,10 +121,17 @@ workflows:
           cp iOS/BundledMods/galaxy_physics_server.hmod "$root/horizon-mods/"
           cp iOS/BundledMods/lecadmin_server.hmod "$root/horizon-mods/"
           cp iOS/BundledMods/lecteleport_server.hmod "$root/horizon-mods/"
-          cp packaging/pixelcloud-alpine/run.sh "$root/"
-          cp packaging/pixelcloud-alpine/run-server.py "$root/"
-          cp packaging/pixelcloud-alpine/prepare.py "$root/"
-          cp packaging/pixelcloud-alpine/jdk25.py "$root/"
+          cat > "$root/run.sh" <<'SH'
+          #!/bin/sh
+          set -eu
+          cd "$(dirname "$0")"
+          exec ./bin/horizon-server run
+          SH
+          chmod 755 "$root/run.sh"
+          cat > "$root/resources/README.txt" <<'TXT'
+          Put the prepared Minecraft 26.3 Horizon resources in this directory.
+          On an existing host, preserve its resources directory when replacing the image.
+          TXT
           cat > "$root/server.toml" <<'TOML'
           [server]
           motd = "LECM LECAuth Server"
@@ -153,7 +160,7 @@ workflows:
 
           This image contains the Horizon engine with LECAuth login-before-world binding,
           plus the three LECM server mods. Put the prepared Minecraft 26.3 Horizon resources
-          in ./resources before starting, or run ./run.sh --prepare-only on a host with Java 25.
+          in ./resources before starting. When replacing an existing host, preserve its existing resources directory.
           Start with: ./run.sh
           Port: SERVER_PORT (default 25565)
           TXT
