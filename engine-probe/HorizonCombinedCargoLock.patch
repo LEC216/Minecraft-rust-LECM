@@ -4,9 +4,8 @@ index 671d45d..1871a45 100644
 +++ b/Cargo.lock
 @@ -1746,0 +1747 @@ dependencies = [
 + "hzr-device",
-@@ -1748,0 +1750,2 @@ dependencies = [
+@@ -1748,0 +1750 @@ dependencies = [
 + "lecm-wasm-sandbox",
-+ "ring",
 @@ -2132,0 +2135,177 @@ dependencies = [
 +[[package]]
 +name = "hzr-device"
@@ -262,3 +261,5 @@ index 671d45d..1871a45 100644
 + "indexmap",
 +]
 +
+@@ -1757,0 +1759 @@ dependencies = [
++ "ring",
