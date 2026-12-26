@@ -90,12 +90,11 @@ public struct OfficialResourceDownloader {
 
     public init() {
         #if os(iOS)
-        let settings = URLSessionConfiguration.background(withIdentifier: "lecm.resources.26-3.v1")
-        // winit owns UIApplicationDelegate. Deliver events at next activation.
-        settings.sessionSendsLaunchEvents = false
+        let settings = URLSessionConfiguration.default
         settings.isDiscretionary = false
         settings.httpCookieStorage = nil
         settings.tlsMinimumSupportedProtocolVersion = .TLSv12
+        settings.timeoutIntervalForResource = 15 * 60
         #else
         let settings = URLSessionConfiguration.ephemeral
         #endif
@@ -162,7 +161,7 @@ public struct OfficialResourceDownloader {
         await progress(Progress(verifiedFiles: verified, totalFiles: total))
         #if os(iOS)
         // Keep a rolling backlog in the daemon without creating up to 100k tasks.
-        let window = 512
+        let window = 12
         #else
         let window = 6
         #endif
