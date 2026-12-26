@@ -114,7 +114,7 @@ workflows:
           set -euo pipefail
           root="dist/LECM-LECAuth-server"
           rm -rf dist
-          mkdir -p "$root/bin" "$root/horizon-mods" "$root/resources"
+          mkdir -p "$root/bin" "$root/mods" "$root/resources"
           cp horizon-build/target/x86_64-unknown-linux-musl/fast/horizon-client "$root/bin/horizon-client"
           mkdir -p "$root/runtime/java25"
           jdk_archive="$CM_BUILD_DIR/corretto-25-alpine.tar.gz"
@@ -123,9 +123,9 @@ workflows:
           tar -xzf "$jdk_archive" --strip-components=1 -C "$root/runtime/java25"
           rm -f "$jdk_archive"
           chmod 755 "$root/bin/horizon-client"
-          cp iOS/BundledMods/galaxy_physics_server.hmod "$root/horizon-mods/"
-          cp iOS/BundledMods/lecadmin_server.hmod "$root/horizon-mods/"
-          cp iOS/BundledMods/lecteleport_server.hmod "$root/horizon-mods/"
+          cp iOS/BundledMods/galaxy_physics_server.hmod "$root/mods/"
+          cp iOS/BundledMods/lecadmin_server.hmod "$root/mods/"
+          cp iOS/BundledMods/lecteleport_server.hmod "$root/mods/"
           rsvg-convert -w 64 -h 64 "$CM_BUILD_DIR/design/LECM-Ember.svg" -o "$root/server-icon.png"
           test -s "$root/server-icon.png"
           cat > "$root/run.sh" <<'SH'
@@ -137,7 +137,7 @@ workflows:
           export JAVA_HOME="$PWD/runtime/java25"
           export PATH="$JAVA_HOME/bin:$PATH"
           set -- "$PWD/bin/horizon-client" --resources "$resources" --dedicated --nogui --port "$port"
-          for mod in "$PWD"/horizon-mods/*.hmod; do
+          for mod in "$PWD"/mods/*.hmod; do
             [ -f "$mod" ] || continue
             set -- "$@" --dev-mod "$mod"
           done
@@ -179,7 +179,7 @@ workflows:
           test ! -e dist/LECM-LECAuth-server/bin/horizon-engine
           test -x dist/LECM-LECAuth-server/bin/horizon-client
           test -x dist/LECM-LECAuth-server/runtime/java25/bin/java
-          unzip -l dist/LECM-LECAuth-server-mirror.zip | grep -E 'bin/horizon-client|horizon-mods/(galaxy_physics_server|lecadmin_server|lecteleport_server)\\.hmod|run\\.sh|server\\.properties|server-icon\\.png'
+          unzip -l dist/LECM-LECAuth-server-mirror.zip | grep -E 'bin/horizon-client|mods/(galaxy_physics_server|lecadmin_server|lecteleport_server)\\.hmod|run\\.sh|server\\.properties|server-icon\\.png'
           sha256sum dist/LECM-LECAuth-server-mirror.zip | tee dist/SHA256SUMS.txt
     artifacts:
       - dist/LECM-LECAuth-server-mirror.zip
