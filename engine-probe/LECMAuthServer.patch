@@ -412,9 +412,9 @@ diff --git a/crates/horizon-threads/src/lib.rs b/crates/horizon-threads/src/lib.
 +++ b/crates/horizon-threads/src/lib.rs
 @@ -123,1 +123,2 @@
 -            let param = libc::sched_param { sched_priority: 0 };
-+            let mut param: libc::sched_param = std::mem::zeroed();
++            let mut param: libc::sched_param = unsafe { std::mem::zeroed() };
 +            param.sched_priority = 0;
 @@ -144,1 +145,2 @@
 -    let param = libc::sched_param { sched_priority: 0 };
-+    let mut param: libc::sched_param = std::mem::zeroed();
++    let mut param: libc::sched_param = unsafe { std::mem::zeroed() };
 +    param.sched_priority = 0;
