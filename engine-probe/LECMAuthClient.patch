@@ -38,7 +38,7 @@ index 0000000..d2b3cff
 +const KEY_SERVICE: &str = "dev.lecm.lecauth";
 +const KEY_NAME: &str = "device-key-pkcs8";
 +#[derive(Debug)]
-+enum Error {
++pub(crate) enum Error {
 +    Malformed,
 +    WrongTransaction,
 +    Keychain(String),
@@ -122,7 +122,7 @@ index 0000000..d2b3cff
 +        && std::str::from_utf8(&challenge[82..]).is_ok()
 +}
 +/// Decode the server query and return the signed wire response.
-+pub fn answer(transaction: i32, data: &[u8]) -> Result<Vec<u8>, Error> {
++pub(crate) fn answer(transaction: i32, data: &[u8]) -> Result<Vec<u8>, Error> {
 +    if transaction < 0 || transaction as u32 != TRANSACTION {
 +        return Err(Error::WrongTransaction);
 +    }
