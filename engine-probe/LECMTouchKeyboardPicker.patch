@@ -1,0 +1,66 @@
+diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-client-render/src/touch/editor.rs
+--- a/crates/horizon-client-render/src/touch/editor.rs
++++ b/crates/horizon-client-render/src/touch/editor.rs
+@@ -114,10 +114,12 @@
+                             e.error = None;
+                         }
+                         ToolbarAction::Add => {
+-                            e.palette = !e.palette;
++                            e.palette = false;
+                             e.selected = None;
+                             e.selected_custom = None;
+-                            e.key_picker = false;
++                            e.key_picker = true;
++                            e.raw_keys = true;
++                            e.key_page = 0;
+                             e.drag = None;
+                         }
+                         ToolbarAction::Toggle => e.toolbar_open = !e.toolbar_open,
+@@ -447,18 +449,22 @@
+                     e.key_picker = false;
+                 } else if layout::contains(KEY_NEXT, p) {
+                     e.key_page = (e.key_page + 1)
+-                        .min(super::custom::choices(e.raw_keys).len().saturating_sub(1) / 8);
++                        .min(super::custom::choices(true).len().saturating_sub(1) / 24);
+                 } else {
+-                    for (i, (token, _)) in super::custom::choices(e.raw_keys)
++                    for (i, (token, _)) in super::custom::choices(true)
+                         .into_iter()
+-                        .skip(e.key_page * 8)
+-                        .take(8)
++                        .skip(e.key_page * 24)
++                        .take(24)
+                         .enumerate()
+                     {
+-                        if layout::contains(key_rect(i), p)
+-                            && let Some(index) = e.selected_custom
+-                        {
+-                            self.settings.custom_buttons[index].key = token;
++                        if layout::contains(key_rect(i), p) {
++                            if let Some(index) = e.selected_custom {
++                                self.settings.custom_buttons[index].key = token;
++                            } else if self.settings.custom_buttons.len() < 32 {
++                                let index = self.settings.custom_buttons.len();
++                                self.settings.custom_buttons.push(CustomButton::new(token, index));
++                                e.selected_custom = Some(index);
++                            }
+                             e.key_picker = false;
+                             break;
+                         }
+@@ -667,12 +673,11 @@
+                 h * 0.71,
+                 rgba(15, 15, 15, 250),
+             );
+-            plate(b, a, [0.15, 0.16, 0.33, 0.06], "Game action", !e.raw_keys);
+-            plate(b, a, [0.52, 0.16, 0.33, 0.06], "Keyboard key", e.raw_keys);
+-            for (i, (_, label)) in super::custom::choices(e.raw_keys)
++            b.text(a, "选择要添加的键位", w * 0.30, h * 0.19, rgba(245, 245, 245, 255), true);
++            for (i, (_, label)) in super::custom::choices(true)
+                 .iter()
+-                .skip(e.key_page * 8)
+-                .take(8)
++                .skip(e.key_page * 24)
++                .take(24)
+                 .enumerate()
+             {
+                 plate(b, a, key_rect(i), label, false);

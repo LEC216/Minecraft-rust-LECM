@@ -1,0 +1,33 @@
+diff --git a/crates/horizon-client-render/src/touch/editor.rs b/crates/horizon-client-render/src/touch/editor.rs
+--- a/crates/horizon-client-render/src/touch/editor.rs
++++ b/crates/horizon-client-render/src/touch/editor.rs
+@@ -307,8 +307,8 @@
+         b.text(
+             a,
+             &format!("{first} &"),
+             x * bw + 3.0,
+             y * bh + (h * bh - 20.0) / 2.0,
+-            rgba(35, 35, 35, 255),
++            rgba(245, 245, 245, 255),
+             false,
+         );
+@@ -315,8 +315,8 @@
+         b.text(
+             a,
+             second,
+             x * bw + 3.0,
+             y * bh + (h * bh - 20.0) / 2.0 + 10.0,
+-            rgba(35, 35, 35, 255),
++            rgba(245, 245, 245, 255),
+             false,
+         );
+@@ -328,8 +328,8 @@
+         b.text(
+             a,
+             &display,
+             x * bw + 3.0,
+             y * bh + (h * bh - 8.0) / 2.0,
+-            rgba(35, 35, 35, 255),
++            rgba(245, 245, 245, 255),
+             false,
+         );

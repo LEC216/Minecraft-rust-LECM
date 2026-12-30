@@ -1,0 +1,32 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Xcode / Swift
+DerivedData/
+.build/
+.swiftpm/
+*.xcuserstate
+xcuserdata/
+*.xcuserdatad/
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# Local secrets and signing material
+.env
+.env.*
+!.env.example
+*.p12
+*.mobileprovision
+
+# Build products and privately prepared game data
+target/
+dist/
+.local/
+.DS_Store
+*.jar
+horizon-resources.json
+
+# Local Python patch-script caches
+__pycache__/

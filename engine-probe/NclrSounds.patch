@@ -1,0 +1,25 @@
+diff --git a/port/hzr-device/src/lib.rs b/port/hzr-device/src/lib.rs
+index 622d51d..401fcb0 100644
+--- a/port/hzr-device/src/lib.rs
++++ b/port/hzr-device/src/lib.rs
+@@ -315,6 +315,7 @@ fn finish(
+         &assets,
+         store,
+         &[
++            jar::Import::Sounds,
+             jar::Import::Fonts,
+             jar::Import::Languages,
+             jar::Import::Panorama,
+diff --git a/port/hzr-fetch/src/jar.rs b/port/hzr-fetch/src/jar.rs
+index 16b2ad0..cb308af 100644
+--- a/port/hzr-fetch/src/jar.rs
++++ b/port/hzr-fetch/src/jar.rs
+@@ -33,7 +33,7 @@ impl Import {
+     /// Whether `name` (without the `assets/` prefix) belongs to this subtree.
+     pub fn wanted(self, name: &str) -> bool {
+         match self {
+-            Import::Sounds => name.starts_with("minecraft/sounds/"),
++            Import::Sounds => name == "minecraft/sounds.json" || name.starts_with("minecraft/sounds/"),
+             Import::Fonts => name.starts_with("minecraft/font/"),
+             Import::Languages => {
+                 name.starts_with("minecraft/lang/") || name == "pack.mcmeta"

@@ -1,0 +1,126 @@
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+index babd6f2..9d38d12 100644
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -101,6 +101,16 @@ pub fn screen_direction(
+     ray.map(|v| v / length)
+ }
+
++/// On iPhone, leave seven GUI pixels between the item bar and the screen edge.
++/// Use this for both painting and touch hit testing.
++pub fn hotbar_bottom(height: f32) -> f32 {
++    if cfg!(target_os = "ios") {
++        (height.floor() - 7.0).max(0.0)
++    } else {
++        height
++    }
++}
++
+ pub fn hotbar_slot(width: f32, height: f32, point: [f32; 2]) -> Option<usize> {
+     let x = point[0] - (width / 2.0 - 90.0);
+     (point[1] >= height - 22.0 && point[1] < height && (0.0..180.0).contains(&x))
+@@ -1749,6 +1759,13 @@ mod tests {
+             );
+         }
+         assert_eq!(hotbar_slot(427.0, 240.0, [320.0, 230.0]), None);
++        for i in 0..9 {
++            let x = 133.5 + i as f32 * 20.0;
++            assert_eq!(hotbar_slot(427.0, 233.0, [x, 211.0]), Some(i));
++            assert_eq!(hotbar_slot(427.0, 233.0, [x, 232.99]), Some(i));
++            assert_eq!(hotbar_slot(427.0, 233.0, [x, 233.0]), None);
++            assert_eq!(hotbar_slot(427.0, 233.0, [x, 210.99]), None);
++        }
+     }
+     #[test]
+     fn old_profiles_keep_custom_layouts_and_new_preferences_have_safe_defaults() {
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 2ef9c0c..66ed16a 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -8074,6 +8074,11 @@ impl Game<'_> {
+         // the sleep overlay, debug screen and open screens still draw.
+         let spectator = self.spectator();
+         let (wi, hi) = (w as i32, h as i32);
++        // Move the bar and the survival HUD immediately above it as one stack.
++        #[cfg(target_os = "ios")]
++        let hotbar_hi = if spectator { hi } else { horizon_client::touch::hotbar_bottom(h) as i32 };
++        #[cfg(not(target_os = "ios"))]
++        let hotbar_hi = hi;
+         let show_hud = !self.ui.hide_gui;
+         // max(Hud.leftHeight, Hud.rightHeight) after the bars: the item name and
+         // the action bar sit above it.
+@@ -8125,7 +8130,7 @@ impl Game<'_> {
+                 let attack_left = Some(self.settings.touch.attack_indicator_left);
+                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                 let attack_left = None;
+-                let draws = hud_layout::hotbar_with_attack_side(wi, hi, &inputs, attack_left);
++                let draws = hud_layout::hotbar_with_attack_side(wi, hotbar_hi, &inputs, attack_left);
+                 hud_layout::paint(&mut batch, &self.gui.atlas, &draws);
+                 for d in &draws {
+                     if let hud_layout::GuiDraw::Item { slot, x, y, .. } = *d {
+@@ -8165,14 +8170,14 @@ impl Game<'_> {
+                 self.draw_mount_hud(
+                     &mut batch,
+                     wi,
+-                    hi,
++                    hotbar_hi,
+                     contextual == ContextualBar::JumpableVehicle,
+                 )
+             };
+             // Without the survival bars only the mount's hearts raise it.
+             bar_height = 39 + 10 * ((vehicle_hearts + 9) / 10);
+             if contextual == ContextualBar::Locator {
+-                let (sprite, [x, y, w, h]) = horizon_client::locator_bar::background(wi, hi);
++                let (sprite, [x, y, w, h]) = horizon_client::locator_bar::background(wi, hotbar_hi);
+                 horizon_client::ui::nine_slice(
+                     &mut batch,
+                     &self.gui.atlas,
+@@ -8192,7 +8197,7 @@ impl Game<'_> {
+                 let width = |s: &str| HudBatch::text_width(atlas, s) as i32;
+                 let draws = hud_layout::experience(
+                     wi,
+-                    hi,
++                    hotbar_hi,
+                     self.experience.progress,
+                     self.experience.level,
+                     contextual == ContextualBar::Experience,
+@@ -8238,10 +8243,10 @@ impl Game<'_> {
+                 // The native mods' health HUD (`native_health_hud`): a mod
+                 // that answers draws every row instead.
+                 let mut native_health_hud = None;
+-                self.native_health_hud(&inputs, wi, hi, &mut native_health_hud);
++                self.native_health_hud(&inputs, wi, hotbar_hi, &mut native_health_hud);
+                 let draws = match native_health_hud {
+                     Some(draws) => draws,
+-                    None => self.health_hud.layout(&inputs, wi, hi),
++                    None => self.health_hud.layout(&inputs, wi, hotbar_hi),
+                 };
+                 // A fresh borrow: the hook ran with all of `self`.
+                 let atlas = &self.gui.atlas;
+@@ -8264,9 +8269,10 @@ impl Game<'_> {
+                 }
+             }
+             if contextual == ContextualBar::Locator {
+-                let draws = self.locator_bar_draws(wi, hi);
++                let draws = self.locator_bar_draws(wi, hotbar_hi);
+                 hud_layout::paint(&mut batch, &self.gui.atlas, &draws);
+             }
++            bar_height += hi - hotbar_hi;
+             if !spectator {
+                 self.draw_selected_name(&mut batch, bar_height, !self.creative);
+             }
+@@ -16359,8 +16365,13 @@ impl Game<'_> {
+                         touch.location.x as f32 / batch.scale,
+                         touch.location.y as f32 / batch.scale,
+                     ];
++                    let bottom = if self.spectator() {
++                        batch.height
++                    } else {
++                        horizon_client::touch::hotbar_bottom(batch.height)
++                    };
+                     if let Some(slot) =
+-                        horizon_client::touch::hotbar_slot(batch.width, batch.height, point)
++                        horizon_client::touch::hotbar_slot(batch.width, bottom, point)
+                         && !self.pad.touch.control_at_point([
+                             touch.location.x as f32 / size.width.max(1) as f32,
+                             touch.location.y as f32 / size.height.max(1) as f32,

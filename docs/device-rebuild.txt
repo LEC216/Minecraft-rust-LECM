@@ -1,0 +1,31 @@
+LECM 0.0.8 experimental on-device resource preparation
+This package is unsigned. It contains no Minecraft game JARs, assets or generated data.
+
+The on-device resource preparer is based on NativeCraftLauncherRust/NCLR (NCLR
+contributors), snapshot 45d94ce96040196702624229170080c51f632e64:
+https://github.com/NativeCraftLauncherRust/NCLR/tree/45d94ce96040196702624229170080c51f632e64
+See the accompanying LGPL-3.0 and GPL-3.0 texts, package declarations and Rust
+dependency notices. Local changes are the LECM cache adapter, C bridge and
+runtime handshake module, as shown in the rebuild tree and LECM source.
+Nothing in this package restricts modifying the linked library or reverse
+engineering this package for debugging those modifications.
+
+The matching GitHub Actions artifact contains the rebuild ZIP alongside the
+IPA. It includes the exact application source, ARM64 application object,
+selected upstream source with local bridge, Cargo.lock and link flags.
+On macOS with Xcode, extract the rebuild ZIP and run:
+  rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios
+  export RUSTUP_TOOLCHAIN=1.100.1
+  export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+  export IPHONEOS_DEPLOYMENT_TARGET=16.0
+  export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_OPT_LEVEL=1
+  cargo rustc --locked --manifest-path nclr/port/hzr-device/Cargo.toml \
+    --example lecm_device_abi --target aarch64-apple-ios --target-dir target \
+    -- --print native-static-libs
+
+Modify the library source in nclr/port as needed and run the same build.
+For a compatible modified library, relink a new unsigned package with:
+  bash relink-device-preview.sh original.ipa \
+    target/aarch64-apple-ios/debug/examples/liblecm_device_abi.a modified.ipa
+A replacement with changed system dependencies may need updated link flags.
+Sign your new IPA yourself through your usual authorized signing method.

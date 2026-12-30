@@ -1,0 +1,1191 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 7a7e884..2d23623 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -209,4 +209,6 @@ use android_bundled::{
+     official_minimap, official_recipes, official_recipes_glue, official_zoom, smartf3,
+ };
++#[cfg(feature = "mods")]
++mod admin;
+ mod native_lifecycle;
+ mod native_menus;
+@@ -2650,4 +2652,6 @@ struct Game<'a> {
+     mods: mods::ModsState,
+     #[cfg(feature = "mods")]
++    admin: admin::Admin,
++    #[cfg(feature = "mods")]
+     travel: travel::Travel,
+     /// Every item and recipe, for mods (`game/native_recipes.rs`), made once.
+@@ -6904,4 +6908,5 @@ impl Game<'_> {
+         if running {
+             self.travel_step();
++            self.admin_step();
+         }
+         let camera_eye = self.camera_eye_height();
+@@ -8155,4 +8160,6 @@ impl Game<'_> {
+             self.draw_mod_shapes(&mut batch);
+             #[cfg(feature = "mods")]
++            self.admin_draw(&mut batch);
++            #[cfg(feature = "mods")]
+             self.travel_draw(&mut batch);
+         }
+@@ -11646,4 +11653,5 @@ impl Game<'_> {
+         {
+             self.travel = Default::default();
++            self.admin = Default::default();
+         }
+         self.world_root = save_root.clone();
+@@ -12103,4 +12111,5 @@ impl Game<'_> {
+         {
+             self.travel = Default::default();
++            self.admin = Default::default();
+         }
+         self.ambience.clear(&mut self.audio);
+@@ -15698,5 +15707,7 @@ impl Game<'_> {
+         if pressed && button == MouseButton::Left && !self.captured {
+             let (w, h) = self.gui_size();
+-            if self.travel_hit(self.cursor.0, self.cursor.1, w, h) {
++            if self.admin_hit(self.cursor.0, self.cursor.1, w, h)
++                || self.travel_hit(self.cursor.0, self.cursor.1, w, h)
++            {
+                 return Ok(());
+             }
+@@ -16374,5 +16385,10 @@ impl Game<'_> {
+             if touch.phase == TouchPhase::Started {
+                 let batch = HudBatch::new([size.width, size.height]);
+-                if self.travel_hit(
++                if self.admin_hit(
++                    touch.location.x as f32 / batch.scale,
++                    touch.location.y as f32 / batch.scale,
++                    batch.width,
++                    batch.height,
++                ) || self.travel_hit(
+                     touch.location.x as f32 / batch.scale,
+                     touch.location.y as f32 / batch.scale,
+@@ -18440,4 +18456,6 @@ impl<'a> Game<'a> {
+             mods: Default::default(),
+             #[cfg(feature = "mods")]
++            admin: Default::default(),
++            #[cfg(feature = "mods")]
+             travel: Default::default(),
+             recipe_tables: Default::default(),
+diff --git a/crates/horizon-client/src/game/admin.rs b/crates/horizon-client/src/game/admin.rs
+new file mode 100644
+index 0000000..b9037e8
+--- /dev/null
++++ b/crates/horizon-client/src/game/admin.rs
+@@ -0,0 +1,568 @@
++use super::{Game, Screen, commands::Target, travel::service};
++use horizon_client::{
++    command::args::GameMode,
++    hud::{HudBatch, rgba},
++    text::Text,
++};
++use horizon_protocol::packets::{
++    configuration::CustomPayload,
++    play::{self, Clientbound as C, Serverbound as S},
++};
++use horizon_world::nbt::Tag;
++use std::{
++    collections::HashMap,
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
++};
++mod policy;
++use policy::*;
++#[derive(Default)]
++pub(super) struct Admin {
++    enabled: Arc<AtomicBool>,
++    now: u64,
++    tickets: HashMap<Peer, Ticket>,
++    queue: HashMap<Peer, Request>,
++    view: View,
++    pub(super) menu: bool,
++    pub(super) writing: bool,
++    page: usize,
++    selected: Option<u16>,
++    waiting: bool,
++}
++fn payload(data: Vec<u8>) -> CustomPayload {
++    CustomPayload {
++        channel: CHANNEL.into(),
++        data,
++    }
++}
++impl Game<'_> {
++    pub(super) fn admin_gate(
++        &self,
++        mut net: horizon_client::lan::NetConfig,
++    ) -> horizon_client::lan::NetConfig {
++        let prev = net.gate.take();
++        let root = self.world_root.clone();
++        let on = self.admin.enabled.clone();
++        on.store(self.mods.mods.admin_enabled().is_some(), Ordering::Release);
++        net.gate = Some(Arc::new(move |a, id, name| {
++            if on.load(Ordering::Acquire) && blocked(&root, name) {
++                return Some(Tag::String("管理名单拒绝登录或名单损坏".into()));
++            }
++            prev.as_ref().and_then(|f| f(a, id, name))
++        }));
++        net
++    }
++    pub(super) fn admin_receive(&mut self, id: u128, conn: service::Conn, data: &[u8]) {
++        if self.remote.is_none()
++            && self.mods.mods.admin_enabled().is_some()
++            && let Some(q) = decode(data)
++        {
++            self.admin.queue.entry((id, conn)).or_insert(q);
++        }
++    }
++    fn authorized(&self, (id, c): Peer) -> bool {
++        if self.remote.is_some() || self.mods.mods.admin_enabled().is_none() {
++            return false;
++        }
++        if let Some(c) = c {
++            self.lan.as_ref().is_some_and(|h| {
++                h.hub.guest(c).is_some_and(|g| {
++                    g.uuid == id
++                        && g.placed
++                        && !g.dead
++                        && op_level(g.permission, h.hub.ops.get(&id).copied())
++                })
++            })
++        } else {
++            self.options.execution_role.is_client()
++                && self.player.is_some()
++                && id == self.player_uuid()
++                && self.ui.registries.permission >= 2
++        }
++    }
++    fn respond(&mut self, peer: Peer, v: View) {
++        if let Some(c) = peer.1 {
++            if let Some(g) = self.lan.as_ref().and_then(|h| h.hub.guest(c))
++                && g.uuid == peer.0
++                && let Ok(data) = serde_json::to_vec(&v)
++                && data.len() <= 524288
++            {
++                g.send(&C::CustomPayload(payload(data)))
++            }
++        } else {
++            self.admin_view(v)
++        }
++    }
++    pub(super) fn admin_step(&mut self) {
++        let on = self.mods.mods.admin_enabled().is_some();
++        self.admin.enabled.store(on, Ordering::Release);
++        if !on {
++            self.admin.queue.clear();
++            for (p, _) in std::mem::take(&mut self.admin.tickets) {
++                self.respond(p, View::default());
++            }
++            return;
++        }
++        self.admin.now += 1;
++        let revoke: Vec<_> = self
++            .admin
++            .tickets
++            .keys()
++            .copied()
++            .filter(|p| !self.authorized(*p))
++            .collect();
++        for p in revoke {
++            self.admin.tickets.remove(&p);
++            self.respond(p, View::default())
++        }
++        // Only confirmed operators get a HUD. Never send the list to command-enabled guests.
++        let mut peers = Vec::new();
++        if let Some(h) = &self.lan {
++            peers.extend(
++                h.hub
++                    .guests
++                    .iter()
++                    .filter(|g| g.permission >= 2)
++                    .map(|g| (g.uuid, Some(g.conn))),
++            );
++        }
++        if self.options.execution_role.is_client() && self.player.is_some() {
++            peers.push((self.player_uuid(), None))
++        }
++        for p in peers {
++            if !self.admin.tickets.contains_key(&p) && self.authorized(p) {
++                self.admin.queue.entry(p).or_insert(Request {
++                    key: 0,
++                    op: Op::List,
++                });
++            }
++        }
++        for (p, q) in std::mem::take(&mut self.admin.queue) {
++            if !self.authorized(p) {
++                self.respond(p, View::default());
++                continue;
++            }
++            let mut status = "管理".to_string();
++            if !matches!(q.op, Op::List) {
++                if !self
++                    .admin
++                    .tickets
++                    .get(&p)
++                    .is_some_and(|t| t.permits(&q, self.admin.now))
++                {
++                    self.admin.tickets.remove(&p);
++                    self.respond(p, View::default());
++                    continue;
++                }
++                let t = self.admin.tickets.remove(&p).unwrap();
++                status = if self.admin_execute(p, &t, q.op) {
++                    "已执行"
++                } else {
++                    "失败，请刷新"
++                }
++                .into();
++            }
++            if !self.authorized(p) {
++                continue;
++            }
++            let mut people = Vec::new();
++            let mut targets = Vec::new();
++            let mut online: Vec<_> = self.travel_online().into_iter().collect();
++            online.sort_by_key(|v| v.0);
++            for (id, x) in online.into_iter().take(4096) {
++                let mode = x
++                    .conn
++                    .and_then(|c| self.lan.as_ref()?.hub.guest(c).map(|g| g.game_mode))
++                    .unwrap_or_else(|| self.mode_id());
++                people.push((x.name, mode));
++                targets.push((id, x.conn));
++            }
++            let t = Ticket::new(self.admin.now, targets);
++            let names = bans(&self.world_root, None).unwrap_or_else(|| {
++                status = "名单读取失败".into();
++                Default::default()
++            });
++            let view = View {
++                key: t.key,
++                people,
++                bans: names.into_iter().collect(),
++                status,
++            };
++            self.admin.tickets.insert(p, t);
++            self.respond(p, view);
++        }
++    }
++    fn admin_execute(&mut self, p: Peer, t: &Ticket, op: Op) -> bool {
++        if !self.authorized(p) {
++            return false;
++        }
++        use Op::*;
++        match op {
++            List => return false,
++            Night(n) => self.world.day_time = if n { 13000 } else { 1000 },
++            Rain(r) => {
++                let w = &mut self.world.weather;
++                w.clear_time = if r { 0 } else { 12000 };
++                w.rain_time = if r { 12000 } else { 0 };
++                w.thunder_time = w.rain_time;
++                w.raining = r;
++                w.thundering = false
++            }
++            Difficulty(n) => self.set_difficulty_forced(n),
++            Unban(n) => return bans(&self.world_root, Some((&n, false))).is_some(),
++            Title(text) => {
++                let (a, b) = text.split_once('|').unwrap_or((&text, ""));
++                let (a, b) = (
++                    Text::literal(a.trim().to_owned()),
++                    Text::literal(b.trim().to_owned()),
++                );
++                self.titles.set_times(10, 70, 20);
++                self.titles.set_subtitle(b.clone());
++                self.titles.set_title(a.clone());
++                if let Some(h) = &self.lan {
++                    for g in &h.hub.guests {
++                        g.send(&C::SetTitlesAnimation(play::TitlesAnimation {
++                            fade_in: 10,
++                            stay: 70,
++                            fade_out: 20,
++                        }));
++                        g.send(&C::SetSubtitleText(play::Text {
++                            text: Tag::String(b.plain().as_str().into()),
++                        }));
++                        g.send(&C::SetTitleText(play::Text {
++                            text: Tag::String(a.plain().as_str().into()),
++                        }));
++                    }
++                }
++            }
++            To(i) | Here(i) | Kick(i) | Ban(i) | Mode(i, _) => {
++                let Some(&(id, c)) = t.targets.get(i as usize) else {
++                    return false;
++                };
++                let online = self.travel_online();
++                let Some(x) = online.get(&id).filter(|x| x.conn == c) else {
++                    return false;
++                };
++                let Some(me) = online.get(&p.0).filter(|x| x.conn == p.1) else {
++                    return false;
++                };
++                if let Mode(_, creative) = op {
++                    let mode = if creative {
++                        GameMode::Creative
++                    } else {
++                        GameMode::Survival
++                    };
++                    return self.for_player(c.map_or(Target::Player, Target::Guest), |g| {
++                        g.set_game_mode(mode);
++                        g.mode == mode
++                    }) == Some(true);
++                }
++                if id == p.0 {
++                    return false;
++                }
++                if let To(_) = op {
++                    return self.travel_move(p.1, &x.pos);
++                }
++                if let Here(_) = op {
++                    return self.travel_move(c, &me.pos);
++                }
++                let (Some(c), Some(h)) = (c, &mut self.lan) else {
++                    return false;
++                };
++                if h.hub.singleplayer_owner == Some(id) || x.name.eq_ignore_ascii_case(&me.name) {
++                    return false;
++                }
++                if matches!(op, Ban(_)) && bans(&self.world_root, Some((&x.name, true))).is_none() {
++                    return false;
++                }
++                h.hub.kick(c, Tag::String("管理员已断开连接".into()));
++            }
++        }
++        true
++    }
++    fn admin_view(&mut self, v: View) {
++        if self.mods.mods.admin_owner().is_none() {
++            return;
++        }
++        self.admin.waiting = false;
++        self.admin.selected = None;
++        if v.key != 0 && self.admin.view.key == 0 {
++            self.system_message(Text::literal("[管理] 点左上 OP 或按 M 打开菜单"));
++        }
++        if v.key == 0 {
++            self.system_message(Text::literal("[管理] 无权限或请求已过期"));
++        }
++        self.admin.view = v;
++    }
++    pub(super) fn admin_packet(&mut self, data: &[u8]) {
++        if data.len() <= 524288
++            && let Ok(v) = serde_json::from_slice::<View>(data)
++            && v.people.len() <= 4096
++            && v.bans.len() <= 4096
++        {
++            self.admin_view(v)
++        }
++    }
++    fn admin_send(&mut self, op: Op) {
++        let q = Request {
++            key: self.admin.view.key,
++            op,
++        };
++        let Ok(data) = serde_json::to_vec(&q) else {
++            return;
++        };
++        if decode(&data).is_none() {
++            self.system_message(Text::literal("公告格式无效，最多100字"));
++            return;
++        }
++        self.admin.waiting = true;
++        if self.remote.is_some() {
++            self.send(S::CustomPayload(payload(data)))
++        } else {
++            self.admin_receive(self.player_uuid(), None, &data)
++        }
++    }
++    pub(super) fn admin_submit(&mut self, text: &str) {
++        self.admin.writing = false;
++        if text.trim() != "取消" && !text.trim().is_empty() {
++            self.admin_send(Op::Title(text.into()))
++        }
++    }
++    pub(super) fn admin_shortcut(&mut self) {
++        if self.mods.mods.admin_shortcut().is_some() && self.admin_playing() {
++            self.admin_open()
++        }
++    }
++    fn admin_playing(&self) -> bool {
++        self.screen == Screen::Playing
++            && self.title.is_none()
++            && self.player.is_some()
++            && !self.dialog_open()
++            && self.mods.mods.admin_owner().is_some()
++    }
++    fn admin_open(&mut self) {
++        if let Some(i) = self.mods.mods.admin_owner() {
++            self.open_mod_screen(i, false);
++            self.admin.menu = true;
++            self.admin.page = 0;
++            self.admin.selected = None;
++            self.admin_send(Op::List)
++        }
++    }
++    pub(super) fn admin_hit(&mut self, x: f32, y: f32, w: f32, h: f32) -> bool {
++        if !self.admin.menu
++            && (self.admin.view.key == 0 || !self.admin_playing() || self.ui.hide_gui)
++        {
++            return false;
++        }
++        for ([l, t, a, b], _, act) in self.admin.buttons(w, h) {
++            if !(x >= l && x < l + a && y >= t && y < t + b) {
++                continue;
++            }
++            match act {
++                Btn::Open => self.admin_open(),
++                Btn::Close => self.close_mod_screen(true),
++                Btn::Page(n) => self.admin.page = n,
++                Btn::Select(i) => self.admin.selected = i,
++                Btn::Announce => {
++                    if self.travel_naming() {
++                        return true;
++                    }
++                    if self.admin.writing {
++                        self.admin.writing = false;
++                        return true;
++                    }
++                    self.admin.writing = true;
++                    self.admin_send(Op::List);
++                    self.system_message(Text::literal(
++                        "下一条聊天发公告，主标题|副标题，输入取消放弃",
++                    ));
++                }
++                Btn::Send(o) => self.admin_send(o),
++            }
++            return true;
++        }
++        self.admin.menu
++    }
++    pub(super) fn admin_draw(&self, b: &mut HudBatch) {
++        if !self.admin.menu
++            && (self.admin.view.key == 0 || !self.admin_playing() || self.ui.hide_gui)
++        {
++            return;
++        }
++        let a = &self.gui.atlas;
++        if self.admin.menu {
++            b.fill(a, 0., 0., b.width, b.height, rgba(10, 13, 24, 190));
++        }
++        for ([x, y, w, h], mut label, act) in self.admin.buttons(b.width, b.height) {
++            let color = match act {
++                Btn::Send(Op::Kick(_) | Op::Ban(_)) | Btn::Close => rgba(160, 35, 46, 230),
++                Btn::Open | Btn::Select(_) => rgba(102, 40, 145, 230),
++                _ => rgba(28, 86, 140, 230),
++            };
++            b.fill(a, x, y, w, h, color);
++            while !label.is_empty() && HudBatch::text_width(a, &label) > w - 4. {
++                label.pop();
++            }
++            b.text(
++                a,
++                &label,
++                x + (w - HudBatch::text_width(a, &label)) / 2.,
++                y + (h - 9.) / 2.,
++                u32::MAX,
++                true,
++            );
++        }
++    }
++}
++enum Btn {
++    Open,
++    Close,
++    Page(usize),
++    Select(Option<u16>),
++    Announce,
++    Send(Op),
++}
++impl Admin {
++    fn buttons(&self, w: f32, h: f32) -> Vec<([f32; 4], String, Btn)> {
++        use Btn::*;
++        use Op::*;
++        if !self.menu {
++            return vec![
++                ([52., 64., 44., 18.], "OP".into(), Open),
++                (
++                    [100., 64., 44., 18.],
++                    if self.writing { "取消" } else { "公告" }.into(),
++                    Announce,
++                ),
++            ];
++        }
++        let mut out = vec![];
++        let width = (w - 8.).min(300.);
++        let left = (w - width) / 2.;
++        let step = ((h - 8.) / 10.).min(23.);
++        let mut row = |r: usize, v: Vec<(String, Btn)>| {
++            let cell = width / v.len() as f32;
++            for (i, (s, a)) in v.into_iter().enumerate() {
++                out.push((
++                    [
++                        left + i as f32 * cell,
++                        4. + step * r as f32,
++                        cell - 2.,
++                        step - 2.,
++                    ],
++                    s,
++                    a,
++                ))
++            }
++        };
++        let v = &self.view;
++        row(
++            0,
++            vec![
++                (
++                    if self.waiting {
++                        "等待响应"
++                    } else if v.key == 0 {
++                        "无权限"
++                    } else {
++                        &v.status
++                    }
++                    .into(),
++                    Send(List),
++                ),
++                ("刷新".into(), Send(List)),
++                ("关闭".into(), Close),
++            ],
++        );
++        if self.waiting || v.key == 0 {
++            return out;
++        }
++        if let Some(i) = self.selected {
++            if let Some((n, _)) = v.people.get(i as usize) {
++                row(1, vec![(format!("返回 · {n}"), Select(None))]);
++                row(
++                    2,
++                    vec![
++                        ("传送过去".into(), Send(To(i))),
++                        ("传送过来".into(), Send(Here(i))),
++                    ],
++                );
++                row(
++                    3,
++                    vec![
++                        ("生存".into(), Send(Mode(i, false))),
++                        ("创造".into(), Send(Mode(i, true))),
++                    ],
++                );
++                row(
++                    4,
++                    vec![
++                        ("踢出".into(), Send(Kick(i))),
++                        ("封禁".into(), Send(Ban(i))),
++                    ],
++                );
++            }
++            return out;
++        }
++        row(
++            1,
++            vec![
++                ("白天".into(), Send(Night(false))),
++                ("黑夜".into(), Send(Night(true))),
++                ("晴".into(), Send(Rain(false))),
++                ("雨".into(), Send(Rain(true))),
++            ],
++        );
++        row(
++            2,
++            ["和平", "简单", "普通", "困难"]
++                .into_iter()
++                .enumerate()
++                .map(|(i, s)| (s.into(), Send(Difficulty(i as u8))))
++                .collect(),
++        );
++        let count = (v.people.len() + v.bans.len()).div_ceil(6).max(1);
++        let page = self.page.min(count - 1);
++        for (j, (s, a)) in v
++            .people
++            .iter()
++            .enumerate()
++            .map(|(i, (n, m))| {
++                (
++                    format!(
++                        "{} · {}",
++                        n,
++                        ["生存", "创造", "冒险", "旁观"]
++                            .get(*m as usize)
++                            .unwrap_or(&"?")
++                    ),
++                    Select(Some(i as u16)),
++                )
++            })
++            .chain(
++                v.bans
++                    .iter()
++                    .map(|n| (format!("解封 {n}"), Send(Unban(n.clone())))),
++            )
++            .skip(page * 6)
++            .take(6)
++            .enumerate()
++        {
++            row(3 + j, vec![(s, a)])
++        }
++        row(
++            9,
++            vec![
++                ("上一页".into(), Page(page.saturating_sub(1))),
++                (
++                    format!("{}/{} 下一页", page + 1, count),
++                    Page((page + 1).min(count - 1)),
++                ),
++            ],
++        );
++        out
++    }
++}
+diff --git a/crates/horizon-client/src/game/admin/policy.rs b/crates/horizon-client/src/game/admin/policy.rs
+new file mode 100644
+index 0000000..86090b3
+--- /dev/null
++++ b/crates/horizon-client/src/game/admin/policy.rs
+@@ -0,0 +1,127 @@
++// LECAdmin 0.1.0 by LEC, private LECM adaptation.
++use super::service::{Conn, commit, fresh, load};
++use serde::{Deserialize, Serialize};
++use std::{collections::BTreeSet, path::Path};
++pub const CHANNEL: &str = "lecadmin:v1";
++#[derive(Clone, Serialize, Deserialize, Debug)]
++#[serde(deny_unknown_fields)]
++pub enum Op {
++    List,
++    To(u16),
++    Here(u16),
++    Kick(u16),
++    Ban(u16),
++    Unban(String),
++    Mode(u16, bool),
++    Night(bool),
++    Rain(bool),
++    Difficulty(u8),
++    Title(String),
++}
++#[derive(Serialize, Deserialize, Debug)]
++#[serde(deny_unknown_fields)]
++pub struct Request {
++    pub key: u64,
++    pub op: Op,
++}
++#[derive(Default, Serialize, Deserialize)]
++pub struct View {
++    pub key: u64,
++    pub people: Vec<(String, i32)>,
++    pub bans: Vec<String>,
++    pub status: String,
++}
++pub type Peer = (u128, Conn);
++pub struct Ticket {
++    pub key: u64,
++    pub until: u64,
++    pub targets: Vec<Peer>,
++}
++impl Ticket {
++    pub fn new(now: u64, targets: Vec<Peer>) -> Self {
++        Self {
++            key: fresh().max(1),
++            until: now + 1200,
++            targets,
++        }
++    }
++    pub fn permits(&self, req: &Request, now: u64) -> bool {
++        self.key == req.key && now < self.until
++    }
++}
++pub fn op_level(level: u8, listed: Option<u8>) -> bool {
++    level >= 2 && listed.is_some_and(|x| x >= 2)
++}
++pub fn decode(data: &[u8]) -> Option<Request> {
++    if data.len() > 512 {
++        return None;
++    }
++    let req: Request = serde_json::from_slice(data).ok()?;
++    match &req.op {
++        Op::Title(t) if !valid_title(t) => None,
++        Op::Difficulty(n) if *n > 3 => None,
++        Op::Unban(n) if !valid(n) => None,
++        _ => Some(req),
++    }
++}
++fn valid(n: &str) -> bool {
++    !n.is_empty()
++        && n.len() <= 64
++        && n.chars()
++            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
++}
++fn valid_title(t: &str) -> bool {
++    !t.split('|').next().unwrap_or("").trim().is_empty()
++        && t.chars().count() <= 100
++        && !t.trim_start().starts_with('/')
++        && !t.chars().any(|c| {
++            c.is_control() || matches!(c,'§'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
++        })
++}
++fn parse(s: &str) -> Option<BTreeSet<String>> {
++    let mut set = BTreeSet::new();
++    for line in s
++        .lines()
++        .map(str::trim)
++        .filter(|v| !v.is_empty() && !v.starts_with('#'))
++    {
++        if !valid(line) || !set.insert(line.to_lowercase()) || set.len() > 4096 {
++            return None;
++        }
++    }
++    Some(set)
++}
++pub fn bans(root: &Path, change: Option<(&str, bool)>) -> Option<BTreeSet<String>> {
++    if !root.is_dir() {
++        return None;
++    }
++    let path = root.join("lecadmin-bans.txt");
++    let old = load(&path).ok()?;
++    let mut set = parse(&old)?;
++    if let Some((n, add)) = change {
++        if !valid(n) {
++            return None;
++        }
++        let name = n.to_lowercase();
++        if !(if add {
++            set.insert(name)
++        } else {
++            set.remove(&name)
++        }) {
++            return None;
++        }
++        let mut next = String::from("# lecadmin bans: one lowercase name per line\n");
++        for n in &set {
++            next += n;
++            next += "\n"
++        }
++        if parse(&next)? != set {
++            return None;
++        }
++        commit(&path, &old, &next).ok()?;
++    }
++    Some(set)
++}
++pub fn blocked(root: &Path, name: &str) -> bool {
++    bans(root, None).is_none_or(|s| s.contains(&name.to_lowercase()))
++}
+diff --git a/crates/horizon-client/src/game/chat.rs b/crates/horizon-client/src/game/chat.rs
+index 11c5d08..f90e152 100644
+--- a/crates/horizon-client/src/game/chat.rs
++++ b/crates/horizon-client/src/game/chat.rs
+@@ -627,5 +627,8 @@ impl Game<'_> {
+             .map_or_else(String::new, |s| s.value().to_owned());
+         #[cfg(feature = "mods")]
+-        if self.travel_naming() {
++        if self.admin.writing {
++            self.admin.writing = false;
++            self.ui.chat_draft = None;
++        } else if self.travel_naming() {
+             self.travel_name("取消");
+             self.ui.chat_draft = None;
+@@ -819,4 +822,10 @@ impl Game<'_> {
+             }
+             ChatAction::Submit(message) => {
++                #[cfg(feature = "mods")]
++                if self.admin.writing {
++                    self.admin_submit(&message);
++                    self.close_chat(ChatExit::Done);
++                    return;
++                }
+                 #[cfg(feature = "mods")]
+                 if self.travel_naming() {
+diff --git a/crates/horizon-client/src/game/lan.rs b/crates/horizon-client/src/game/lan.rs
+index e75bb69..40963e2 100644
+--- a/crates/horizon-client/src/game/lan.rs
++++ b/crates/horizon-client/src/game/lan.rs
+@@ -1396,4 +1396,6 @@ impl Game<'_> {
+             tag
+         });
++        #[cfg(feature = "mods")]
++        let net = self.admin_gate(net);
+         let lan = Lan::start_with(sync.clone(), net)?;
+         if let Some(uuid) = host {
+diff --git a/crates/horizon-client/src/game/lan_actions.rs b/crates/horizon-client/src/game/lan_actions.rs
+index 4a136c5..8ee86cf 100644
+--- a/crates/horizon-client/src/game/lan_actions.rs
++++ b/crates/horizon-client/src/game/lan_actions.rs
+@@ -2092,4 +2092,11 @@ impl Game<'_> {
+             S::ChatCommand(c) => self.guest_chat_command(host, conn, &c.command),
+             #[cfg(feature = "mods")]
++            S::CustomPayload(p) if p.channel == "lecadmin:v1" => {
++                let g = &host.hub.guests[gi];
++                if g.placed && !g.dead {
++                    self.admin_receive(g.uuid, Some(conn), &p.data)
++                }
++            }
++            #[cfg(feature = "mods")]
+             S::CustomPayload(p) if p.channel == "lecteleport:v1" => {
+                 let g = &host.hub.guests[gi];
+diff --git a/crates/horizon-client/src/game/mods.rs b/crates/horizon-client/src/game/mods.rs
+index 5463de5..3f3775e 100644
+--- a/crates/horizon-client/src/game/mods.rs
++++ b/crates/horizon-client/src/game/mods.rs
+@@ -708,4 +708,5 @@ impl Game<'_> {
+         self.mods.mods.tick(self.ticks);
+         self.travel_shortcuts();
++        self.admin_shortcut();
+         self.show_mod_output();
+     }
+@@ -975,4 +976,8 @@ impl Game<'_> {
+     /// it (Key Binds: Escape binds none).
+     pub(super) fn mod_screen_key(&mut self, key: KeyCode) -> bool {
++        if self.admin.menu && matches!(key, KeyCode::KeyM | KeyCode::Escape) {
++            self.close_mod_screen(true);
++            return true;
++        }
+         if self.travel_menu() && matches!(key, KeyCode::KeyH | KeyCode::Escape) {
+             self.close_mod_screen(true);
+@@ -1047,4 +1052,5 @@ impl Game<'_> {
+     pub(super) fn close_mod_screen(&mut self, tell: bool) {
+         self.travel_closed();
++        self.admin.menu = false;
+         let Some(ms) = self.mods.screen.take() else {
+             return;
+@@ -1066,4 +1072,8 @@ impl Game<'_> {
+     /// down the middle, a Done button, Esc to leave (vanilla's menus).
+     pub(super) fn draw_mod_screen(&mut self, batch: &mut HudBatch) {
++        if self.admin.menu {
++            self.admin_draw(batch);
++            return;
++        }
+         if self.travel_menu() {
+             self.travel_draw(batch);
+@@ -1232,4 +1242,11 @@ impl Game<'_> {
+     /// `ui-events::select`.
+     pub(super) fn mod_screen_click(&mut self, button: MouseButton) {
++        if self.admin.menu {
++            let (w, h) = self.gui_size();
++            if button == MouseButton::Left {
++                self.admin_hit(self.cursor.0, self.cursor.1, w, h);
++            }
++            return;
++        }
+         if self.travel_menu() {
+             let (w, h) = self.gui_size();
+diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/src/game/remote.rs
+index 4149e95..ae27e75 100644
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -934,4 +934,5 @@ impl Game<'_> {
+         {
+             self.travel = Default::default();
++            self.admin = Default::default();
+         }
+         self.remote = Some(Remote {
+@@ -1078,4 +1079,5 @@ impl Game<'_> {
+         {
+             self.travel = Default::default();
++            self.admin = Default::default();
+         }
+         if let Some(mut r) = self.remote.take() {
+@@ -2892,4 +2894,6 @@ impl Game<'_> {
+             // A native mod's server half to its client half.
+             #[cfg(feature = "mods")]
++            C::CustomPayload(p) if p.channel == "lecadmin:v1" => self.admin_packet(&p.data),
++            #[cfg(feature = "mods")]
+             C::CustomPayload(p) if p.channel == "lecteleport:v1" => self.travel_packet(&p.data),
+             C::CustomPayload(p) if p.channel == horizon_protocol::mod_net::CHANNEL => {
+diff --git a/crates/horizon-client/src/game/travel.rs b/crates/horizon-client/src/game/travel.rs
+index c602dd7..b9e40d6 100644
+--- a/crates/horizon-client/src/game/travel.rs
++++ b/crates/horizon-client/src/game/travel.rs
+@@ -1,4 +1,4 @@
+ //! LEC 一键传送. Only the world owner runs Service, even for a loopback client.
+-mod service;
++pub(super) mod service;
+ use super::{Dim, Game, Screen, commands::Target, server_travel::LevelTeleport};
+ use horizon_client::{
+@@ -35,5 +35,5 @@ impl Game<'_> {
+         }
+     }
+-    fn travel_online(&self) -> Online {
++    pub(super) fn travel_online(&self) -> Online {
+         let mut p = HashMap::new();
+         if self.options.execution_role.is_client()
+@@ -72,5 +72,5 @@ impl Game<'_> {
+         p
+     }
+-    fn travel_move(&mut self, conn: Conn, to: &Place) -> bool {
++    pub(super) fn travel_move(&mut self, conn: Conn, to: &Place) -> bool {
+         if !to.valid() {
+             return false;
+@@ -343,4 +343,5 @@ impl Game<'_> {
+                     Action::Begin => {
+                         if self.travel.client.session.is_some() {
++                            self.admin.writing = false;
+                             self.travel.client.naming = true;
+                             self.travel.client.timeout = 1200;
+diff --git a/crates/horizon-client/src/game/travel/service.rs b/crates/horizon-client/src/game/travel/service.rs
+index 1c115e6..29a9dbe 100644
+--- a/crates/horizon-client/src/game/travel/service.rs
++++ b/crates/horizon-client/src/game/travel/service.rs
+@@ -12,5 +12,5 @@ pub const CHANNEL: &str = "lecteleport:v1";
+ pub type Id = u128;
+ pub type Conn = Option<u32>;
+-fn fresh() -> u64 {
++pub fn fresh() -> u64 {
+     RandomState::new().hash_one("lecteleport:v1")
+ }
+@@ -134,5 +134,5 @@ fn read(text: &str, wp: bool) -> io::Result<Rows> {
+ }
+ const MAX: u64 = 8 << 20;
+-fn load(path: &Path) -> io::Result<String> {
++pub fn load(path: &Path) -> io::Result<String> {
+     match fs::symlink_metadata(path) {
+         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+@@ -181,19 +181,5 @@ fn records(
+             return Err(fail());
+         }
+-        let tmp = path.with_extension(format!("tmp-{:x}", fresh()));
+-        let mut file = fs::File::create_new(&tmp)?;
+-        let result = (|| {
+-            file.write_all(out.as_bytes())?;
+-            file.sync_all()?;
+-            drop(file);
+-            if load(&path)? != before {
+-                return Err(fail());
+-            }
+-            fs::rename(&tmp, &path)
+-        })();
+-        if result.is_err() {
+-            let _ = fs::remove_file(tmp);
+-        }
+-        result?;
++        commit(&path, &before, &out)?;
+     }
+     Ok(rows)
+@@ -741,2 +727,20 @@ mod tests {
+     }
+ }
++
++pub fn commit(path: &Path, before: &str, out: &str) -> io::Result<()> {
++    let tmp = path.with_extension(format!("tmp-{:x}", fresh()));
++    let mut file = fs::File::create_new(&tmp)?;
++    let result = (|| {
++        file.write_all(out.as_bytes())?;
++        file.sync_all()?;
++        drop(file);
++        if load(path)? != before {
++            return Err(fail());
++        }
++        fs::rename(&tmp, path)
++    })();
++    if result.is_err() {
++        let _ = fs::remove_file(tmp);
++    }
++    result
++}
+diff --git a/crates/horizon-mod-sdk/src/lib.rs b/crates/horizon-mod-sdk/src/lib.rs
+index bf2245e..6d5394e 100644
+--- a/crates/horizon-mod-sdk/src/lib.rs
++++ b/crates/horizon-mod-sdk/src/lib.rs
+@@ -40,4 +40,5 @@ wit_bindgen::generate!({
+ pub use exports::horizon::mods::events::{Guest as __Guest, Registration};
+ pub use exports::horizon::mods::ui_events::Guest as __UiEventsGuest;
++pub use horizon::mods::admin_client;
+ pub use horizon::mods::travel_client;
+ pub use horizon::mods::{
+@@ -200,4 +201,5 @@ pub mod server {
+         ServerCommand,
+     };
++    pub use horizon::mods::admin_server;
+     pub use horizon::mods::players::{self, GameMode, Player};
+     pub use horizon::mods::travel_server;
+diff --git a/crates/horizon-mod-sdk/wit/horizon.wit b/crates/horizon-mod-sdk/wit/horizon.wit
+index 7023fe4..2672819 100644
+--- a/crates/horizon-mod-sdk/wit/horizon.wit
++++ b/crates/horizon-mod-sdk/wit/horizon.wit
+@@ -802,4 +802,5 @@ world horizon-mod {
+ /// and single player's own server.
+ world horizon-server-mod {
++    import admin-server;
+     import travel-server;
+     import log;
+@@ -814,4 +815,5 @@ world horizon-server-mod {
+ /// still load and simply hear nothing of their widgets.
+ world horizon-ui-mod {
++    import admin-client;
+     import travel-client;
+     import food-overlay;
+@@ -871,2 +873,20 @@ world travel-host {
+     import travel-server;
+ }
++
++/// Client admin controls. No coordinates, identities or consent tokens.
++interface admin-client {
++    /// Mount the native in-game controls.
++    mount: func();
++    /// Open the OP menu.
++    adminhotkey: func();
++}
++
++/// Opt in to the server's constrained admin service.
++interface admin-server {
++    /// Enable OP service.
++    enable: func();
++}
++world admin-host {
++    import admin-client;
++    import admin-server;
++}
+diff --git a/crates/horizon-mods/src/api_level.rs b/crates/horizon-mods/src/api_level.rs
+index 5a64e91..1d8ca34 100644
+--- a/crates/horizon-mods/src/api_level.rs
++++ b/crates/horizon-mods/src/api_level.rs
+@@ -8,5 +8,5 @@
+ 
+ /// The newest level this Horizon serves.
+-pub const LEVEL: u32 = 9;
++pub const LEVEL: u32 = 10;
+ 
+ /// Every function the game offers mods, as `interface.function`, with its
+@@ -14,5 +14,8 @@ pub const LEVEL: u32 = 9;
+ /// function takes the next level and raises [`LEVEL`] (the `api_reference`
+ /// test fails until it is listed here).
+-pub const FUNCTIONS: [(&str, u32); 50] = [
++pub const FUNCTIONS: [(&str, u32); 53] = [
++    ("admin-client.mount", 10),
++    ("admin-client.adminhotkey", 10),
++    ("admin-server.enable", 10),
+     ("travel-client.mount", 9),
+     ("travel-client.shortcut", 9),
+diff --git a/crates/horizon-mods/src/manifest.rs b/crates/horizon-mods/src/manifest.rs
+index c00287d..8986742 100644
+--- a/crates/horizon-mods/src/manifest.rs
++++ b/crates/horizon-mods/src/manifest.rs
+@@ -78,4 +78,6 @@ pub enum Side {
+ #[serde(rename_all = "kebab-case")]
+ pub enum Capability {
++    AdminClient,
++    AdminServer,
+     TravelClient,
+     TravelServer,
+@@ -109,5 +111,7 @@ pub enum Capability {
+ }
+ impl Capability {
+-    pub const ALL: [Capability; 15] = [
++    pub const ALL: [Capability; 17] = [
++        Capability::AdminClient,
++        Capability::AdminServer,
+         Capability::TravelClient,
+         Capability::TravelServer,
+@@ -130,5 +134,6 @@ impl Capability {
+         matches!(
+             self,
+-            Capability::TravelServer
++            Capability::AdminServer
++                | Capability::TravelServer
+                 | Capability::Storage
+                 | Capability::Players
+@@ -141,4 +146,6 @@ impl Capability {
+             Capability::TravelClient => "travel-client",
+             Capability::TravelServer => "travel-server",
++            Capability::AdminClient => "admin-client",
++            Capability::AdminServer => "admin-server",
+             Capability::GameRead => "game",
+             Capability::Chat => "chat",
+@@ -159,4 +166,7 @@ impl Capability {
+     /// `experimental = ["<name>"]` in its manifest.
+     pub fn is_experimental(self) -> bool {
++        if matches!(self, Self::AdminClient | Self::AdminServer) {
++            return true;
++        }
+         if matches!(self, Self::TravelClient | Self::TravelServer) {
+             return true;
+@@ -176,4 +186,6 @@ impl Capability {
+             Capability::TravelClient => "show travel controls and request travel as you",
+             Capability::TravelServer => "allow players to save homes and travel with consent",
++            Capability::AdminClient => "open the OP menu",
++            Capability::AdminServer => "enable OP management and world login bans",
+             Capability::GameRead => "see your position, health and the time",
+             Capability::Chat => "show you chat messages",
+@@ -226,4 +238,6 @@ impl fmt::Display for Capability {
+             Capability::TravelClient => "travel-client",
+             Capability::TravelServer => "travel-server",
++            Capability::AdminClient => "admin-client",
++            Capability::AdminServer => "admin-server",
+             Capability::GameRead => "game-read",
+             Capability::Chat => "chat",
+diff --git a/crates/horizon-mods/src/runtime.rs b/crates/horizon-mods/src/runtime.rs
+index 569b8f4..0f01dee 100644
+--- a/crates/horizon-mods/src/runtime.rs
++++ b/crates/horizon-mods/src/runtime.rs
+@@ -401,4 +401,7 @@ impl BrowserState {
+ 
+ struct State {
++    admin: bool,
++    adminhotkey: Option<u8>,
++    admin_enabled: Option<()>,
+     travel: bool,
+     shortcut: Option<u8>,
+@@ -549,4 +552,6 @@ impl Mods {
+             travel::TravelHost::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
+                 .map_err(|e| e.to_string())?;
++            admin::AdminHost::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
++                .map_err(|e| e.to_string())?;
+             UiHost::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
+                 .map_err(|e| e.to_string())?;
+@@ -617,4 +622,7 @@ impl Mods {
+             .join(&m.id);
+         let state = State {
++            admin: false,
++            adminhotkey: None,
++            admin_enabled: None,
+             travel: false,
+             shortcut: None,
+@@ -2078,2 +2086,43 @@ impl Mods {
+     }
+ }
++
++mod admin {
++    wasmtime::component::bindgen!({path:"../horizon-mod-sdk/wit",world:"admin-host"});
++}
++impl admin::horizon::mods::admin_client::Host for State {
++    fn mount(&mut self) {
++        self.admin = true;
++    }
++    fn adminhotkey(&mut self) {
++        if self.admin {
++            self.adminhotkey = Some(0);
++        }
++    }
++}
++impl admin::horizon::mods::admin_server::Host for State {
++    fn enable(&mut self) {
++        self.admin_enabled = Some(());
++    }
++}
++impl Mods {
++    pub fn admin_owner(&self) -> Option<usize> {
++        self.entries
++            .iter()
++            .position(|e| e.run.as_ref().is_some_and(|r| r.store.data().admin))
++    }
++    pub fn admin_shortcut(&mut self) -> Option<u8> {
++        let owner = self.admin_owner()?;
++        self.entries[owner]
++            .run
++            .as_mut()?
++            .store
++            .data_mut()
++            .adminhotkey
++            .take()
++    }
++    pub fn admin_enabled(&self) -> Option<()> {
++        self.entries
++            .iter()
++            .find_map(|e| e.run.as_ref()?.store.data().admin_enabled)
++    }
++}

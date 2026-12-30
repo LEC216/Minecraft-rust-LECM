@@ -1,0 +1,186 @@
+workflows:
+  lecm-ios-unsigned:
+    name: LECM 0.0.23 iOS 27 启动兼容测试 IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: "26.6"
+      vars:
+        RUSTUP_TOOLCHAIN: "1.100.1"
+    scripts:
+      - name: 安装固定 Rust 与 iPhoneOS 工具链
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iPhoneOS SDK: $sdk_version"
+          case "$sdk_version" in
+            26.*) ;;
+            *) echo "Unexpected iPhoneOS SDK: $sdk_version (UIScene migration pending)" >&2; exit 1 ;;
+          esac
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
+          fi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-ios
+          rustup component add llvm-tools --toolchain "$RUSTUP_TOOLCHAIN"
+          rustc --version
+      - name: 测试 Wasm 沙盒和原生接口
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo test --locked --manifest-path wasm-sandbox/Cargo.toml
+      - name: 测试启动器设置、存储和预装模组
+        script: |
+          set -euo pipefail
+          swift test --package-path Core --filter 'Horizon(GraphicsSettings|TouchSensitivity)Tests|LauncherStorageTests|BundledModSeedTests|DisplayLinkSampleTests'
+          bash scripts/test-engine-launch-request.sh
+      - name: 编译完整 iPhoneOS 启动器
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          LECM_DEVICE_PREPARE=1 LECM_ENGINE_MENU_LINK_CHECK=0 LECM_ENGINE_MENU_DISTRIBUTION=1 bash scripts/build-preview.sh
+      - name: 校验 IPA、预装模组和 ZIP
+        script: |
+          set -euo pipefail
+          ipa="dist/LECM-0.0.23-menu-unsigned.ipa"
+          rebuild="dist/LECM-0.0.23-menu-rebuild.zip"
+          wrapped="dist/LECM-0.0.23-menu-unsigned.zip"
+          unzip -tq "$ipa"
+          unzip -tq "$rebuild"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          unzip -q "$ipa" -d "$tmp"
+          app="$tmp/Payload/LECM.app"
+          test -s "$app/LECM"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = dev.lecm.launcher
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = 0.0.23
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 23
+          test "$(xcrun lipo -archs "$app/LECM")" = arm64
+          xcrun vtool -show-build "$app/LECM" | tee dist/LECM-linked-sdk.txt
+          grep -Eq '^[[:space:]]*sdk[[:space:]]+26([.][0-9]+)+[[:space:]]*$' dist/LECM-linked-sdk.txt
+          cmp "$app/BundledMods/SHA256SUMS" iOS/BundledMods/SHA256SUMS
+          (cd "$app/BundledMods" && shasum -a 256 -c SHA256SUMS)
+          test "$(find "$app/BundledMods" -maxdepth 1 -name '*.hmod' -type f | wc -l | tr -d ' ')" = 7
+          rm -f "$wrapped"
+          zip -0 -j "$wrapped" "$ipa"
+          unzip -tq "$wrapped"
+          unzip -p "$wrapped" "$(basename "$ipa")" | cmp - "$ipa"
+          shasum -a 256 "$ipa" "$wrapped" "$rebuild" | tee dist/SHA256SUMS.txt
+    artifacts:
+      - dist/LECM-0.0.23-menu-unsigned.ipa
+      - dist/LECM-0.0.23-menu-unsigned.zip
+      - dist/LECM-0.0.23-menu-rebuild.zip
+      - dist/SHA256SUMS.txt
+
+  lecauth-server-mirror:
+    name: LECAuth Horizon 服务器镜像
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: "26.6"
+      vars:
+        RUSTUP_TOOLCHAIN: "1.95.0"
+    scripts:
+      - name: 安装 Rust
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
+          fi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup default "$RUSTUP_TOOLCHAIN"
+          brew install zig || true
+          brew install librsvg
+          rustup target add x86_64-unknown-linux-musl
+          cargo install cargo-zigbuild --locked
+          rustc --version
+          zig version
+      - name: 编译带 LECAuth 的 Horizon 服务端
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rm -rf horizon-build
+          git clone --filter=blob:none --no-checkout https://github.com/Jotspot/horizon-ios.git horizon-build
+          git -C horizon-build checkout 41bdb7d7c8aa518970ffbe54736bea37b8337c68
+          git -C horizon-build apply "$CM_BUILD_DIR/engine-probe/LECMAuthServer.patch"
+          cd horizon-build
+          cargo zigbuild --profile fast --target x86_64-unknown-linux-musl --locked -p horizon-client --no-default-features --bin horizon-client -j2
+          cd "$CM_BUILD_DIR"
+      - name: 组装 LECAuth 服务器镜像
+        script: |
+          set -euo pipefail
+          root="dist/LECM-LECAuth-server"
+          rm -rf dist
+          mkdir -p "$root/bin" "$root/mods" "$root/resources"
+          cp horizon-build/target/x86_64-unknown-linux-musl/fast/horizon-client "$root/bin/horizon-client"
+          mkdir -p "$root/runtime/java25"
+          jdk_archive="$CM_BUILD_DIR/corretto-25-alpine.tar.gz"
+          curl --fail --location --retry 3 -o "$jdk_archive" "https://corretto.aws/downloads/resources/25.0.5.1.2/amazon-corretto-25.0.5.1.2-alpine-linux-x64.tar.gz"
+          echo "2ce3a0fab37f9c6a2232f8b8a672ddb9a0130170144c6b6c49cda779e987f155  $jdk_archive" | shasum -a 256 -c -
+          tar -xzf "$jdk_archive" --strip-components=1 -C "$root/runtime/java25"
+          rm -f "$jdk_archive"
+          chmod 755 "$root/bin/horizon-client"
+          cp iOS/BundledMods/galaxy_physics_server.hmod "$root/mods/"
+          cp iOS/BundledMods/lecadmin_server.hmod "$root/mods/"
+          cp iOS/BundledMods/lecteleport_server.hmod "$root/mods/"
+          rsvg-convert -w 64 -h 64 "$CM_BUILD_DIR/design/LECM-Ember.svg" -o "$root/server-icon.png"
+          test -s "$root/server-icon.png"
+          cat > "$root/run.sh" <<'SH'
+          #!/bin/sh
+          set -eu
+          cd "$(dirname "$0")"
+          port=${SERVER_PORT:-${PORT:-25565}}
+          resources=${HORIZON_RESOURCES:-"$PWD/resources"}
+          export JAVA_HOME="$PWD/runtime/java25"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          set -- "$PWD/bin/horizon-client" --resources "$resources" --dedicated --nogui --port "$port"
+          for mod in "$PWD"/mods/*.hmod; do
+            [ -f "$mod" ] || continue
+            set -- "$@" --dev-mod "$mod"
+          done
+          exec "$@"
+          SH
+          chmod 755 "$root/run.sh"
+          cat > "$root/resources/README.txt" <<'TXT'
+          Put the prepared Minecraft 26.3 Horizon resources in this directory.
+          On an existing host, preserve its resources directory when replacing the image.
+          TXT
+          cat > "$root/server.properties" <<'PROPS'
+          level-name=LECM_World
+          level-seed=100001081160328852
+          difficulty=normal
+          gamemode=survival
+          force-gamemode=true
+          allow-flight=true
+          enable-query=true
+          enable-status=true
+          online-mode=false
+          white-list=false
+          server-port=25565
+          PROPS
+          cat > "$root/README.txt" <<'TXT'
+          LECM LECAuth server mirror
+
+          This image contains the Horizon engine with LECAuth login-before-world binding,
+          plus the three LECM server mods. Put the prepared Minecraft 26.3 Horizon resources
+          in ./resources before starting. When replacing an existing host, preserve its existing resources directory.
+          Start with: ./run.sh
+          Port: SERVER_PORT (default 25565)
+          TXT
+          (cd "$root" && zip -9 -r "../LECM-LECAuth-server-mirror.zip" .)
+      - name: 校验镜像
+        script: |
+          set -euo pipefail
+          unzip -tq dist/LECM-LECAuth-server-mirror.zip
+          test ! -e dist/LECM-LECAuth-server/bin/horizon-server
+          test ! -e dist/LECM-LECAuth-server/bin/horizon-engine
+          test -x dist/LECM-LECAuth-server/bin/horizon-client
+          test -x dist/LECM-LECAuth-server/runtime/java25/bin/java
+          unzip -l dist/LECM-LECAuth-server-mirror.zip | grep -E 'bin/horizon-client|mods/(galaxy_physics_server|lecadmin_server|lecteleport_server)\\.hmod|run\\.sh|server\\.properties|server-icon\\.png'
+          sha256sum dist/LECM-LECAuth-server-mirror.zip | tee dist/SHA256SUMS.txt
+    artifacts:
+      - dist/LECM-LECAuth-server-mirror.zip
+      - dist/SHA256SUMS.txt
